@@ -1,167 +1,14 @@
-use crate::bot;
+use crate::bot::BotHandle;
 use crate::config::Config;
+use crate::config_editor::ConfigEditor;
+use crate::virtual_keyboard::{SELECTABLE_KEYS, key_label};
 use crossbeam_channel::Receiver;
 use eframe::egui;
-use evdev::KeyCode;
 use std::collections::VecDeque;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 /// Maximum number of log lines kept in the scrollback buffer.
 const MAX_LOG_ENTRIES: usize = 1000;
-
-// ---------------------------------------------------------------------------
-// Key-code helpers
-// ---------------------------------------------------------------------------
-
-/// Keys the user can pick from in the config editor combo-boxes.
-/// Covers digits, letters, F-keys, and common punctuation — enough for any
-/// WoW key-bind.
-const SELECTABLE_KEYS: &[KeyCode] = &[
-    KeyCode::KEY_0,
-    KeyCode::KEY_1,
-    KeyCode::KEY_2,
-    KeyCode::KEY_3,
-    KeyCode::KEY_4,
-    KeyCode::KEY_5,
-    KeyCode::KEY_6,
-    KeyCode::KEY_7,
-    KeyCode::KEY_8,
-    KeyCode::KEY_9,
-    KeyCode::KEY_A,
-    KeyCode::KEY_B,
-    KeyCode::KEY_C,
-    KeyCode::KEY_D,
-    KeyCode::KEY_E,
-    KeyCode::KEY_F,
-    KeyCode::KEY_G,
-    KeyCode::KEY_H,
-    KeyCode::KEY_I,
-    KeyCode::KEY_J,
-    KeyCode::KEY_K,
-    KeyCode::KEY_L,
-    KeyCode::KEY_M,
-    KeyCode::KEY_N,
-    KeyCode::KEY_O,
-    KeyCode::KEY_P,
-    KeyCode::KEY_Q,
-    KeyCode::KEY_R,
-    KeyCode::KEY_S,
-    KeyCode::KEY_T,
-    KeyCode::KEY_U,
-    KeyCode::KEY_V,
-    KeyCode::KEY_W,
-    KeyCode::KEY_X,
-    KeyCode::KEY_Y,
-    KeyCode::KEY_Z,
-    KeyCode::KEY_F1,
-    KeyCode::KEY_F2,
-    KeyCode::KEY_F3,
-    KeyCode::KEY_F4,
-    KeyCode::KEY_F5,
-    KeyCode::KEY_F6,
-    KeyCode::KEY_F7,
-    KeyCode::KEY_F8,
-    KeyCode::KEY_F9,
-    KeyCode::KEY_F10,
-    KeyCode::KEY_F11,
-    KeyCode::KEY_F12,
-    KeyCode::KEY_MINUS,
-    KeyCode::KEY_EQUAL,
-    KeyCode::KEY_LEFTBRACE,
-    KeyCode::KEY_RIGHTBRACE,
-    KeyCode::KEY_SEMICOLON,
-    KeyCode::KEY_APOSTROPHE,
-    KeyCode::KEY_GRAVE,
-    KeyCode::KEY_BACKSLASH,
-    KeyCode::KEY_COMMA,
-    KeyCode::KEY_DOT,
-    KeyCode::KEY_SLASH,
-];
-
-/// Pretty-print a [`KeyCode`] for the UI — strips the `KEY_` prefix so
-/// `KEY_F1` becomes `"F1"`, `KEY_0` becomes `"0"`, etc.
-fn key_label(key: KeyCode) -> String {
-    let raw = format!("{:?}", key);
-    raw.strip_prefix("KEY_").unwrap_or(&raw).to_string()
-}
-
-/// Find the index of `key` inside [`SELECTABLE_KEYS`], falling back to `0`
-/// if the key isn't in the list.
-fn key_index(key: KeyCode) -> usize {
-    SELECTABLE_KEYS.iter().position(|&k| k == key).unwrap_or(0)
-}
-
-// ---------------------------------------------------------------------------
-// Config editor — holds the raw primitive values the egui widgets bind to.
-// ---------------------------------------------------------------------------
-
-/// Mirror of [`Config`] using primitive types that are convenient for egui's
-/// `DragValue` and `ComboBox` widgets.  Converted to / from a real `Config`
-/// when the bot is started.
-struct ConfigEditor {
-    cast_key_idx: usize,
-    interact_key_idx: usize,
-    db_threshold: f32,
-    cast_delay_ms: u32,
-    listen_timeout_ms: u32,
-    react_delay_min_ms: u32,
-    react_delay_max_ms: u32,
-    recast_delay_min_ms: u32,
-    recast_delay_max_ms: u32,
-    detection_cooldown_ms: u32,
-    app_name_match: String,
-}
-
-impl ConfigEditor {
-    /// Populate the editor from an existing [`Config`].
-    fn from_config(config: &Config) -> Self {
-        Self {
-            cast_key_idx: key_index(config.cast_key),
-            interact_key_idx: key_index(config.interact_key),
-            db_threshold: config.db_threshold,
-            cast_delay_ms: config.cast_delay.as_millis() as u32,
-            listen_timeout_ms: config.listen_timeout.as_millis() as u32,
-            react_delay_min_ms: config.react_delay_min.as_millis() as u32,
-            react_delay_max_ms: config.react_delay_max.as_millis() as u32,
-            recast_delay_min_ms: config.recast_delay_min.as_millis() as u32,
-            recast_delay_max_ms: config.recast_delay_max.as_millis() as u32,
-            detection_cooldown_ms: config.detection_cooldown.as_millis() as u32,
-            app_name_match: config.app_name_match.clone(),
-        }
-    }
-
-    /// Build a [`Config`] from the current editor values.
-    fn to_config(&self) -> Config {
-        Config {
-            cast_key: SELECTABLE_KEYS[self.cast_key_idx],
-            interact_key: SELECTABLE_KEYS[self.interact_key_idx],
-            db_threshold: self.db_threshold,
-            cast_delay: Duration::from_millis(self.cast_delay_ms as u64),
-            listen_timeout: Duration::from_millis(self.listen_timeout_ms as u64),
-            react_delay_min: Duration::from_millis(self.react_delay_min_ms as u64),
-            react_delay_max: Duration::from_millis(self.react_delay_max_ms as u64),
-            recast_delay_min: Duration::from_millis(self.recast_delay_min_ms as u64),
-            recast_delay_max: Duration::from_millis(self.recast_delay_max_ms as u64),
-            detection_cooldown: Duration::from_millis(self.detection_cooldown_ms as u64),
-            app_name_match: self.app_name_match.clone(),
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Bot thread state
-// ---------------------------------------------------------------------------
-
-/// Tracks whether the bot thread is running and holds the handle + stop flag.
-enum BotState {
-    Idle,
-    Running {
-        handle: std::thread::JoinHandle<()>,
-        stop_flag: Arc<AtomicBool>,
-    },
-}
 
 // ---------------------------------------------------------------------------
 // The top-level egui application
@@ -173,11 +20,11 @@ enum BotState {
 ///
 /// ```text
 /// ┌──────────────────────────────────────────┐
-/// │  🐟 fisherwatch            ● status  [▶]  │  ← header
+/// │  🐟 fisherwatch            ● status  [▶] │  ← header
 /// ├──────────────────────────────────────────┤
 /// │  ▸ Settings (collapsible)                │  ← config editor
 /// ├──────────────────────────────────────────┤
-/// │  📋 Log              N entries   [Clear] │  ← log viewer
+/// │  📋 Log                          [Clear] │  ← log viewer
 /// │  ┌──────────────────────────────────────┐│
 /// │  │ [12:34:56] Casting...                ││
 /// │  │ [12:34:58] Listening for splash...   ││
@@ -196,8 +43,8 @@ pub struct FisherWatchApp {
     /// Editable config values shown in the Settings section.
     editor: ConfigEditor,
 
-    /// Current state of the bot thread.
-    bot_state: BotState,
+    /// Handle to the bot thread, if it is currently running.
+    bot_handle: Option<BotHandle>,
 
     /// When `true` the log scroll-area sticks to the bottom so new entries
     /// are always visible.
@@ -211,7 +58,7 @@ impl FisherWatchApp {
             log_rx,
             logs: VecDeque::with_capacity(MAX_LOG_ENTRIES),
             editor: ConfigEditor::from_config(&Config::default()),
-            bot_state: BotState::Idle,
+            bot_handle: None,
             auto_scroll: true,
         }
     }
@@ -231,50 +78,35 @@ impl FisherWatchApp {
 
     /// `true` while the bot thread is alive.
     fn is_running(&self) -> bool {
-        matches!(self.bot_state, BotState::Running { .. })
+        self.bot_handle.is_some()
     }
 
     /// If the bot thread exited on its own (e.g. error), transition back to
-    /// `Idle` so the UI re-enables the Start button and settings.
+    /// idle so the UI re-enables the Start button and settings.
     fn check_bot_finished(&mut self) {
-        let finished = match &self.bot_state {
-            BotState::Running { handle, .. } => handle.is_finished(),
-            BotState::Idle => false,
-        };
+        let finished = self.bot_handle.as_ref().map_or(false, |h| h.is_finished());
 
         if finished {
-            // Take ownership of the handle so we can join it.
-            if let BotState::Running { handle, .. } =
-                std::mem::replace(&mut self.bot_state, BotState::Idle)
-            {
+            if let Some(handle) = self.bot_handle.take() {
                 // Join to collect any panics (logged to stderr).
-                let _ = handle.join();
+                handle.join();
             }
         }
     }
 
     /// Spawn the bot thread with the current editor config.
     fn start_bot(&mut self) {
-        let config = self.editor.to_config();
-        let stop_flag = Arc::new(AtomicBool::new(false));
-        let stop = stop_flag.clone();
-
         log::info!("Starting bot...");
-
-        let handle = std::thread::Builder::new()
-            .name("bot".into())
-            .spawn(move || bot::run(config, stop))
-            .expect("failed to spawn bot thread");
-
-        self.bot_state = BotState::Running { handle, stop_flag };
+        let config = self.editor.to_config();
+        self.bot_handle = Some(BotHandle::spawn(config));
     }
 
     /// Signal the bot thread to stop.  The actual join happens in
     /// [`check_bot_finished`] on the next frame.
     fn stop_bot(&mut self) {
-        if let BotState::Running { ref stop_flag, .. } = self.bot_state {
+        if let Some(ref handle) = self.bot_handle {
             log::info!("Stopping bot...");
-            stop_flag.store(true, Ordering::Relaxed);
+            handle.stop();
         }
     }
 

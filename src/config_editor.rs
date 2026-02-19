@@ -1,0 +1,61 @@
+use std::time::Duration;
+
+use crate::config::Config;
+use crate::virtual_keyboard::{SELECTABLE_KEYS, key_index};
+
+// ---------------------------------------------------------------------------
+// Config editor — holds the raw primitive values the egui widgets bind to.
+// ---------------------------------------------------------------------------
+
+/// Mirror of [`Config`] using primitive types that are convenient for egui's
+/// `DragValue` and `ComboBox` widgets.  Converted to / from a real `Config`
+/// when the bot is started.
+pub struct ConfigEditor {
+    pub cast_key_idx: usize,
+    pub interact_key_idx: usize,
+    pub db_threshold: f32,
+    pub cast_delay_ms: u32,
+    pub listen_timeout_ms: u32,
+    pub react_delay_min_ms: u32,
+    pub react_delay_max_ms: u32,
+    pub recast_delay_min_ms: u32,
+    pub recast_delay_max_ms: u32,
+    pub detection_cooldown_ms: u32,
+    pub app_name_match: String,
+}
+
+impl ConfigEditor {
+    /// Populate the editor from an existing [`Config`].
+    pub fn from_config(config: &Config) -> Self {
+        Self {
+            cast_key_idx: key_index(config.cast_key),
+            interact_key_idx: key_index(config.interact_key),
+            db_threshold: config.db_threshold,
+            cast_delay_ms: config.cast_delay.as_millis() as u32,
+            listen_timeout_ms: config.listen_timeout.as_millis() as u32,
+            react_delay_min_ms: config.react_delay_min.as_millis() as u32,
+            react_delay_max_ms: config.react_delay_max.as_millis() as u32,
+            recast_delay_min_ms: config.recast_delay_min.as_millis() as u32,
+            recast_delay_max_ms: config.recast_delay_max.as_millis() as u32,
+            detection_cooldown_ms: config.detection_cooldown.as_millis() as u32,
+            app_name_match: config.app_name_match.clone(),
+        }
+    }
+
+    /// Build a [`Config`] from the current editor values.
+    pub fn to_config(&self) -> Config {
+        Config {
+            cast_key: SELECTABLE_KEYS[self.cast_key_idx],
+            interact_key: SELECTABLE_KEYS[self.interact_key_idx],
+            db_threshold: self.db_threshold,
+            cast_delay: Duration::from_millis(self.cast_delay_ms as u64),
+            listen_timeout: Duration::from_millis(self.listen_timeout_ms as u64),
+            react_delay_min: Duration::from_millis(self.react_delay_min_ms as u64),
+            react_delay_max: Duration::from_millis(self.react_delay_max_ms as u64),
+            recast_delay_min: Duration::from_millis(self.recast_delay_min_ms as u64),
+            recast_delay_max: Duration::from_millis(self.recast_delay_max_ms as u64),
+            detection_cooldown: Duration::from_millis(self.detection_cooldown_ms as u64),
+            app_name_match: self.app_name_match.clone(),
+        }
+    }
+}

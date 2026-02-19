@@ -6,13 +6,65 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
+// ---------------------------------------------------------------------------
+// BotHandle — public API for spawning / stopping the bot thread
+// ---------------------------------------------------------------------------
+
+/// A small wrapper around the spawned bot thread.
+///
+/// Keeps ownership of the [`std::thread::JoinHandle`] and the
+/// [`AtomicBool`] stop flag so callers (e.g. the GUI) don't have to deal
+/// with raw threading primitives directly.
+pub struct BotHandle {
+    handle: thread::JoinHandle<()>,
+    stop_flag: Arc<AtomicBool>,
+}
+
+impl BotHandle {
+    /// Spawn the bot thread with the given config and return a handle.
+    pub fn spawn(config: Config) -> Self {
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let stop = stop_flag.clone();
+
+        let handle = thread::Builder::new()
+            .name("bot".into())
+            .spawn(move || run(config, stop))
+            .expect("failed to spawn bot thread");
+
+        BotHandle { handle, stop_flag }
+    }
+
+    /// Signal the bot thread to stop.  The thread will notice within ~100 ms
+    /// and wind down gracefully.  Use [`is_finished`](Self::is_finished) or
+    /// [`join`](Self::join) to wait for it to actually exit.
+    pub fn stop(&self) {
+        self.stop_flag.store(true, Ordering::Relaxed);
+    }
+
+    /// Check whether the underlying thread has finished executing.
+    pub fn is_finished(&self) -> bool {
+        self.handle.is_finished()
+    }
+
+    /// Block until the bot thread exits, consuming the handle.
+    /// Any panic in the bot thread is silently discarded (it will already
+    /// have been logged to stderr).
+    pub fn join(self) {
+        let _ = self.handle.join();
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Bot thread entry-point (crate-private — callers use BotHandle::spawn)
+// ---------------------------------------------------------------------------
+
 /// Entry-point for the bot thread.
 ///
 /// Sets up the virtual keyboard and PipeWire audio listener, then runs the
 /// cast → listen → catch loop until `stop` is set to `true` or an
 /// unrecoverable error occurs.  All output goes through the `log` crate so
 /// the GUI's channel logger picks it up automatically.
-pub fn run(config: Config, stop: Arc<AtomicBool>) {
+fn run(config: Config, stop: Arc<AtomicBool>) {
     if let Err(e) = run_inner(&config, &stop) {
         log::error!("Bot error: {:#}", e);
     }

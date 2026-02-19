@@ -1,6 +1,7 @@
 mod audio_listener;
 mod bot;
 mod config;
+mod config_editor;
 mod gui;
 mod logger;
 mod virtual_keyboard;
