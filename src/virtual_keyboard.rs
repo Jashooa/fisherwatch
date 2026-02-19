@@ -40,19 +40,4 @@ impl VirtualKeyboard {
 
         Ok(())
     }
-
-    /// Convenience: tap a key, then sleep for a randomised interval in the
-    /// given range (milliseconds) before returning. Useful for pacing
-    /// sequential key presses.
-    pub fn tap_with_delay(
-        &mut self,
-        key: KeyCode,
-        delay_min_ms: u64,
-        delay_max_ms: u64,
-    ) -> Result<()> {
-        self.tap(key)?;
-        let delay = rand::rng().random_range(delay_min_ms..=delay_max_ms);
-        sleep(Duration::from_millis(delay));
-        Ok(())
-    }
 }
