@@ -23,9 +23,10 @@ pub struct Config {
     pub recast_delay: Duration,
     /// Cooldown after a splash detection to ignore further spikes (prevents double-triggers).
     pub detection_cooldown: Duration,
-    /// Name substring to match when selecting the cpal input device (e.g. a PipeWire node name).
-    /// If `None`, the default input device is used.
-    pub audio_device_hint: Option<String>,
+    /// Substring to match against the `application.name` property of PipeWire nodes.
+    /// Used to automatically discover WoW's audio output node without any manual
+    /// PipeWire/loopback setup. Case-insensitive.
+    pub app_name_match: String,
 }
 
 impl Config {
@@ -57,7 +58,7 @@ impl Default for Config {
             react_delay_max: Duration::from_millis(300),
             recast_delay: Duration::from_millis(2500),
             detection_cooldown: Duration::from_millis(500),
-            audio_device_hint: None,
+            app_name_match: "World of Warcraft".to_string(),
         }
     }
 }
