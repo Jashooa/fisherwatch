@@ -61,7 +61,7 @@ impl Default for Config {
         Self {
             cast_key: KeyCode::KEY_0,
             interact_key: KeyCode::KEY_0,
-            db_threshold: -20.0,
+            db_threshold: -22.0,
             cast_delay: Duration::from_millis(2000),
             listen_timeout: Duration::from_secs(25),
             react_delay_min: Duration::from_millis(250),
