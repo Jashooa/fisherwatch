@@ -3,7 +3,7 @@ use rand::Rng;
 use std::time::Duration;
 
 /// Central configuration for the fishing bot.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Config {
     /// The key to press to cast the fishing line (default: 1).
     pub cast_key: KeyCode,

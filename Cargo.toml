@@ -1,11 +1,14 @@
 [package]
-name = "fish_watch"
+name = "fisherwatch"
 version = "0.1.0"
 edition = "2024"
 
 [dependencies]
 anyhow = "1.0.101"
+chrono = "0.4"
 crossbeam-channel = "0.5.15"
+eframe = "0.31"
 evdev = "0.13.2"
+log = "0.4"
 pipewire = { version = "0.9", features = ["v0_3_44"] }
 rand = "0.9"

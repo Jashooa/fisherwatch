@@ -12,6 +12,7 @@ use std::cell::RefCell;
 use std::convert::TryInto;
 use std::mem;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::config::Config;
@@ -35,8 +36,11 @@ pub struct AudioListener {
     /// Receiving end — the fishing loop reads from here.
     rx: Receiver<AudioEvent>,
     /// Keep the PipeWire thread alive for the lifetime of the listener.
-    /// The thread runs `mainloop.run()` which blocks until the process exits.
+    /// The thread runs `mainloop.run()` which blocks until quit is signalled.
     _pw_thread: std::thread::JoinHandle<()>,
+    /// Sender used to signal the PipeWire mainloop to quit.  Fires on drop
+    /// so the PW thread is cleaned up when the listener is no longer needed.
+    quit_tx: pw::channel::Sender<()>,
 }
 
 // ---------------------------------------------------------------------------
@@ -66,7 +70,10 @@ struct StreamData {
 impl AudioListener {
     /// Create a new listener.  Blocks until the WoW node is found in PipeWire
     /// and the capture stream is connected, or returns an error.
-    pub fn new(config: &Config) -> Result<Self> {
+    ///
+    /// The `stop` flag is checked periodically so the caller can abort the
+    /// (potentially long) wait for the target audio node to appear.
+    pub fn new(config: &Config, stop: &AtomicBool) -> Result<Self> {
         let (tx, rx) = bounded(16);
         let db_threshold = config.db_threshold;
         let cooldown = config.detection_cooldown;
@@ -75,30 +82,53 @@ impl AudioListener {
         // One-shot channel so the PW thread can tell us it's ready (or failed).
         let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<Result<String, String>>(1);
 
+        // Cross-thread channel integrated with the PW mainloop.  Sending a
+        // message on `quit_tx` wakes the mainloop and triggers `quit()`.
+        let (quit_tx, quit_rx) = pw::channel::channel::<()>();
+
         let handle = std::thread::Builder::new()
             .name("pipewire".into())
             .spawn(move || {
                 // If `run_pipewire` returns an Err *before* it has sent on
                 // `ready_tx`, forward the error so `new()` doesn't hang.
                 let ready_tx_fallback = ready_tx.clone();
-                if let Err(e) = run_pipewire(&app_name, db_threshold, cooldown, tx, ready_tx) {
+                if let Err(e) =
+                    run_pipewire(&app_name, db_threshold, cooldown, tx, ready_tx, quit_rx)
+                {
                     let _ = ready_tx_fallback.send(Err(format!("{:#}", e)));
                 }
             })
             .context("Failed to spawn PipeWire thread")?;
 
-        // Block until the PW thread either finds WoW + starts streaming, or errors.
-        match ready_rx.recv() {
-            Ok(Ok(node_info)) => {
-                println!("[audio] Capture stream ready: {}", node_info);
+        // Poll until the PW thread either finds WoW + starts streaming,
+        // reports an error, or the stop flag is set.
+        loop {
+            if stop.load(Ordering::Relaxed) {
+                // Tell the PW mainloop to shut down so the thread exits cleanly.
+                let _ = quit_tx.send(());
+                bail!("Stopped while waiting for audio node");
             }
-            Ok(Err(msg)) => bail!("PipeWire setup failed: {}", msg),
-            Err(_) => bail!("PipeWire thread exited before signalling readiness"),
+
+            match ready_rx.recv_timeout(Duration::from_millis(200)) {
+                Ok(Ok(node_info)) => {
+                    log::info!("[audio] Capture stream ready: {}", node_info);
+                    break;
+                }
+                Ok(Err(msg)) => bail!("PipeWire setup failed: {}", msg),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    // Not ready yet — loop around and re-check the stop flag.
+                    continue;
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    bail!("PipeWire thread exited before signalling readiness");
+                }
+            }
         }
 
         Ok(Self {
             rx,
             _pw_thread: handle,
+            quit_tx,
         })
     }
 
@@ -127,6 +157,13 @@ impl AudioListener {
     }
 }
 
+impl Drop for AudioListener {
+    fn drop(&mut self) {
+        // Signal the PipeWire mainloop to quit so its thread can exit cleanly.
+        let _ = self.quit_tx.send(());
+    }
+}
+
 // ---------------------------------------------------------------------------
 // PipeWire thread entry-point
 // ---------------------------------------------------------------------------
@@ -149,6 +186,7 @@ fn run_pipewire(
     cooldown: Duration,
     tx: Sender<AudioEvent>,
     ready_tx: std::sync::mpsc::SyncSender<Result<String, String>>,
+    quit_rx: pw::channel::Receiver<()>,
 ) -> Result<()> {
     pw::init();
 
@@ -162,6 +200,13 @@ fn run_pipewire(
     let registry = core
         .get_registry_rc()
         .context("Failed to get PipeWire Registry")?;
+
+    // Attach the quit receiver to the mainloop.  When the owning thread (or
+    // the Drop impl) sends `()`, the mainloop quits so this thread can exit.
+    let _quit_listener = quit_rx.attach(mainloop.loop_(), {
+        let ml = mainloop.clone();
+        move |()| ml.quit()
+    });
 
     // -----------------------------------------------------------------------
     // Phase 1: Find WoW's audio node via the registry.
@@ -212,7 +257,7 @@ fn run_pipewire(
             let serial = props.get("object.serial").unwrap_or("").to_string();
             let node_name = props.get("node.name").unwrap_or("unknown");
 
-            println!(
+            log::info!(
                 "[audio] Found matching node: id={}, serial={}, node.name='{}', application.name='{}'",
                 global.id, serial, node_name, app
             );
@@ -228,15 +273,18 @@ fn run_pipewire(
         })
         .register();
 
-    println!(
+    log::info!(
         "[audio] Searching for PipeWire node with application.name containing '{}'...",
         app_name_match
     );
 
-    // Blocks until the registry callback calls `ml.quit()`.
+    // Blocks until the registry callback calls `ml.quit()`, or the quit
+    // channel fires (e.g. because the stop button was pressed).
     mainloop.run();
 
-    // Grab the results.
+    // Grab the results.  If the mainloop was quit via the quit channel rather
+    // than the registry callback, `target_serial` will be None and we return
+    // an error (which the bot thread handles gracefully).
     let serial = target_serial
         .borrow()
         .clone()
@@ -268,7 +316,7 @@ fn run_pipewire(
     // plays through the speakers, but we also receive a copy of its samples.
     props.insert(*pw::keys::TARGET_OBJECT, serial);
 
-    let stream = pw::stream::StreamBox::new(&core, "fish-watch", props)
+    let stream = pw::stream::StreamBox::new(&core, "fisherwatch", props)
         .context("Failed to create PipeWire stream")?;
 
     // User-data that lives inside the stream and is passed to every callback.
@@ -308,7 +356,7 @@ fn run_pipewire(
                 .parse(param)
                 .expect("Failed to parse negotiated AudioInfoRaw");
 
-            println!(
+            log::info!(
                 "[audio] Negotiated format: rate={}, channels={}",
                 user_data.format.rate(),
                 user_data.format.channels()
@@ -454,11 +502,12 @@ fn run_pipewire(
     // Signal the main thread that we're up and running.
     let _ = ready_tx.send(Ok(display));
 
-    // Block forever (or until the process exits).  The `process` callback
-    // fires on the RT thread; everything else on this thread is idle.
+    // Block until the quit channel fires (via AudioListener::drop or an
+    // explicit stop).  The `process` callback fires on the RT thread;
+    // everything else on this thread is idle.
     mainloop.run();
 
-    // Clean-up (only reached if something calls `mainloop.quit()`).
+    // Clean-up (reached when the quit channel causes `mainloop.quit()`).
     unsafe {
         pw::deinit();
     }

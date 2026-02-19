@@ -18,7 +18,7 @@ impl VirtualKeyboard {
         }
 
         let device = VirtualDevice::builder()?
-            .name("fish-watch-vkbd")
+            .name("fisherwatch-vkbd")
             .with_keys(&keyset)?
             .build()?;
 

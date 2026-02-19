@@ -1,98 +1,37 @@
 mod audio_listener;
+mod bot;
 mod config;
+mod gui;
+mod logger;
 mod virtual_keyboard;
 
 use anyhow::Result;
-use config::Config;
-use std::{
-    thread::sleep,
-    time::{Duration, Instant},
-};
-
-use audio_listener::AudioListener;
-use virtual_keyboard::VirtualKeyboard;
+use crossbeam_channel::bounded;
 
 fn main() -> Result<()> {
-    let config = Config::default();
+    // Set up the channel-based logger.  The sending half goes to the logger
+    // (which `log::info!` etc. write into from any thread), the receiving
+    // half goes to the GUI so it can display the entries.
+    let (log_tx, log_rx) = bounded(2048);
+    logger::init(log_tx);
 
-    println!("[fish_watch] Starting fishing bot");
-    println!("[fish_watch] Config: {:?}", config);
-    println!(
-        "[fish_watch] Cast key: {:?}, Interact key: {:?}",
-        config.cast_key, config.interact_key
-    );
-    println!(
-        "[fish_watch] dB threshold: {:.1}, timeout: {:?}",
-        config.db_threshold, config.listen_timeout
-    );
+    log::info!("fisherwatch starting up");
 
-    let mut keyboard = VirtualKeyboard::new(&config)?;
-    let listener = AudioListener::new(&config)?;
+    // Configure the native window.
+    let options = eframe::NativeOptions {
+        viewport: eframe::egui::ViewportBuilder::default().with_inner_size([650.0, 750.0]),
+        ..Default::default()
+    };
 
-    // Give the system a moment to register the virtual device
-    println!("[fish_watch] Waiting for virtual keyboard to register...");
-    sleep(Duration::from_secs(2));
+    // Launch the GUI on the main thread.  This blocks until the window is
+    // closed, at which point the process exits and all background threads
+    // (bot, PipeWire) are torn down automatically.
+    eframe::run_native(
+        "fisherwatch",
+        options,
+        Box::new(move |_cc| Ok(Box::new(gui::FisherWatchApp::new(log_rx)))),
+    )
+    .map_err(|e| anyhow::anyhow!("GUI error: {}", e))?;
 
-    println!("[fish_watch] Starting fishing loop (Ctrl+C to stop)");
-    println!();
-
-    loop {
-        // === CAST ===
-        println!("[fish_watch] Casting...");
-        keyboard.tap(config.cast_key)?;
-
-        // Wait for the cast animation to finish before listening
-        println!(
-            "[fish_watch] Waiting {:.1}s for cast animation...",
-            config.cast_delay.as_secs_f64()
-        );
-        sleep(config.cast_delay);
-
-        // Drain any stale splash events that may have fired during the cast
-        // animation (e.g. from the casting sound itself).
-        listener.drain();
-
-        // === LISTEN ===
-        println!(
-            "[fish_watch] Listening for splash (timeout: {:.0}s)...",
-            config.listen_timeout.as_secs_f64()
-        );
-        let listen_start = Instant::now();
-
-        match listener.wait_for_splash(config.listen_timeout) {
-            Ok(detected_db) => {
-                let elapsed = listen_start.elapsed();
-                println!(
-                    "[fish_watch] Splash detected! ({:.1} dB after {:.1}s)",
-                    detected_db,
-                    elapsed.as_secs_f64()
-                );
-
-                // Small random-ish delay before interacting to seem more human
-                let react_delay = config.react_delay();
-                println!(
-                    "[fish_watch] Reacting in {:.0}ms...",
-                    react_delay.as_millis()
-                );
-                sleep(react_delay);
-
-                // === CATCH ===
-                println!("[fish_watch] Pressing interact key to catch fish!");
-                keyboard.tap(config.interact_key)?;
-            }
-            Err(e) => {
-                println!("[fish_watch] No splash detected: {}", e);
-                println!("[fish_watch] Recasting...");
-            }
-        }
-
-        // Wait before next cast cycle (loot delay / GCD)
-        let recast_delay = config.recast_delay();
-        println!(
-            "[fish_watch] Waiting {:.1}s before next cast...",
-            recast_delay.as_secs_f64()
-        );
-        sleep(recast_delay);
-        println!();
-    }
+    Ok(())
 }
