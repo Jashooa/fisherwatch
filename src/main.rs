@@ -87,11 +87,12 @@ fn main() -> Result<()> {
         }
 
         // Wait before next cast cycle (loot delay / GCD)
+        let recast_delay = config.recast_delay();
         println!(
             "[fish_watch] Waiting {:.1}s before next cast...",
-            config.recast_delay.as_secs_f64()
+            recast_delay.as_secs_f64()
         );
-        sleep(config.recast_delay);
+        sleep(recast_delay);
         println!();
     }
 }
