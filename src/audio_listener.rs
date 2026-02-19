@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use crate::config::Config;
 
 /// A message sent from the PipeWire process callback to the main fishing thread.
-pub enum AudioEvent {
+enum AudioEvent {
     /// A volume spike was detected; carries the measured dB value.
     SplashDetected(f32),
 }
@@ -30,8 +30,8 @@ pub enum AudioEvent {
 ///   1. Enumerates the graph via the Registry to find WoW's audio output node.
 ///   2. Creates a capture Stream targeting that node (via `TARGET_OBJECT`).
 ///   3. Computes RMS dB in the real-time `process` callback and sends
-///      [`AudioEvent::SplashDetected`] over a crossbeam channel when the
-///      threshold is exceeded.
+///      an [`AudioEvent`] over a crossbeam channel when the threshold is
+///      exceeded.
 pub struct AudioListener {
     /// Receiving end — the fishing loop reads from here.
     rx: Receiver<AudioEvent>,
@@ -387,55 +387,7 @@ fn run_pipewire(
                 return;
             };
 
-            // -----------------------------------------------------------
-            // Compute RMS dB (mono-mixed).
-            //
-            // PipeWire gives us a raw byte slice (`&[u8]`).  We asked for
-            // F32LE in the format enumeration, so every 4 bytes is one
-            // little-endian f32 sample.  Samples are interleaved:
-            //   [ch0_frame0, ch1_frame0, ..., ch0_frame1, ch1_frame1, ...]
-            //
-            // We average across channels to get a mono value per frame,
-            // then compute RMS over all frames, and convert to dB.
-            // -----------------------------------------------------------
-            let n_frames = n_samples / n_channels;
-            let mut sum_sq: f64 = 0.0;
-
-            for frame_idx in 0..n_frames {
-                let mut mono: f32 = 0.0;
-
-                for ch in 0..n_channels {
-                    let sample_idx = frame_idx * n_channels + ch;
-                    let byte_off = sample_idx * mem::size_of::<f32>();
-                    let end = byte_off + mem::size_of::<f32>();
-
-                    // Safety: bounds are checked by `n_samples` which was
-                    // derived from `chunk().size()`.
-                    if end > bytes.len() {
-                        break;
-                    }
-
-                    let sample = f32::from_le_bytes(
-                        bytes[byte_off..end]
-                            .try_into()
-                            .expect("slice length mismatch"),
-                    );
-                    mono += sample;
-                }
-
-                mono /= n_channels as f32;
-                sum_sq += (mono as f64) * (mono as f64);
-            }
-
-            let rms = (sum_sq / n_frames as f64).sqrt() as f32;
-            // Convert linear RMS amplitude to decibels.
-            // Silence (rms == 0) maps to -infinity, which will never exceed
-            // the threshold.
-            let db = if rms > 0.0 {
-                20.0 * rms.log10()
-            } else {
-                -f32::INFINITY
-            };
+            let db = compute_rms_db(bytes, n_channels, n_samples);
 
             // -----------------------------------------------------------
             // Threshold + cooldown check.
@@ -513,4 +465,61 @@ fn run_pipewire(
     }
 
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Signal processing
+// ---------------------------------------------------------------------------
+
+/// Interpret `bytes` as a tightly-packed F32LE interleaved audio buffer,
+/// mono-mix across `n_channels`, compute the RMS amplitude over all frames,
+/// and return the result in decibels.
+///
+/// This function is pure signal-processing math — it has no dependency on
+/// PipeWire types and can be tested independently of a live audio stream.
+///
+/// * `bytes`      — raw sample data (`n_samples * 4` bytes, little-endian f32)
+/// * `n_channels` — number of interleaved channels (must be > 0)
+/// * `n_samples`  — total number of f32 samples (frames × channels, must be > 0)
+///
+/// Returns `-∞` for a silent buffer (all zeros).
+fn compute_rms_db(bytes: &[u8], n_channels: usize, n_samples: usize) -> f32 {
+    let n_frames = n_samples / n_channels;
+    let mut sum_sq: f64 = 0.0;
+
+    for frame_idx in 0..n_frames {
+        let mut mono: f32 = 0.0;
+
+        for ch in 0..n_channels {
+            let sample_idx = frame_idx * n_channels + ch;
+            let byte_off = sample_idx * mem::size_of::<f32>();
+            let end = byte_off + mem::size_of::<f32>();
+
+            // Bounds are checked by `n_samples` which was derived from
+            // `chunk().size()` in the PipeWire process callback.
+            if end > bytes.len() {
+                break;
+            }
+
+            let sample = f32::from_le_bytes(
+                bytes[byte_off..end]
+                    .try_into()
+                    .expect("slice length mismatch"),
+            );
+            mono += sample;
+        }
+
+        mono /= n_channels as f32;
+        sum_sq += (mono as f64) * (mono as f64);
+    }
+
+    let rms = (sum_sq / n_frames as f64).sqrt() as f32;
+
+    // Convert linear RMS amplitude to decibels.
+    // Silence (rms == 0) maps to -∞, which will never exceed the threshold.
+    if rms > 0.0 {
+        20.0 * rms.log10()
+    } else {
+        -f32::INFINITY
+    }
 }
