@@ -43,5 +43,13 @@ fn main() -> Result<()> {
     )
     .map_err(|e| anyhow::anyhow!("GUI error: {}", e))?;
 
+    // SAFETY: eframe::run_native() returning means the window has closed and
+    // FisherWatchApp::drop has already run.  That signals and joins the bot
+    // thread, which drops AudioListener, which signals and joins the PipeWire
+    // thread.  All PipeWire objects are therefore destroyed before this point,
+    // satisfying deinit()'s requirement that no PipeWire threads are running
+    // and no PipeWire resources remain alive.
+    unsafe { pw::deinit() };
+
     Ok(())
 }
