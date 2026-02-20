@@ -1,7 +1,7 @@
 use crate::bot::BotHandle;
 use crate::config::Config;
 use crate::config_editor::ConfigEditor;
-use crate::virtual_keyboard::{SELECTABLE_KEYS, key_label};
+use crate::keys::{SELECTABLE_KEYS, key_label};
 use crossbeam_channel::Receiver;
 use eframe::egui;
 use std::collections::VecDeque;

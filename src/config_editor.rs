@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use crate::config::Config;
-use crate::virtual_keyboard::{SELECTABLE_KEYS, key_index};
+use crate::keys::{SELECTABLE_KEYS, key_index};
 
 // ---------------------------------------------------------------------------
 // Config editor — holds the raw primitive values the egui widgets bind to.

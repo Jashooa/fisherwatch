@@ -1,14 +1,15 @@
 mod audio_listener;
-use pipewire as pw;
 mod bot;
 mod config;
 mod config_editor;
 mod gui;
+mod keys;
 mod logger;
 mod virtual_keyboard;
 
 use anyhow::Result;
 use crossbeam_channel::bounded;
+use pipewire as pw;
 
 fn main() -> Result<()> {
     // Initialise PipeWire once for the lifetime of the process.
