@@ -25,8 +25,8 @@ fn main() -> Result<()> {
     };
 
     // Launch the GUI on the main thread.  This blocks until the window is
-    // closed, at which point the process exits and all background threads
-    // (bot, PipeWire) are torn down automatically.
+    // closed.  FisherWatchApp::drop then signals and joins the bot thread,
+    // which in turn drops AudioListener and cleans up the PipeWire thread.
     eframe::run_native(
         "fisherwatch",
         options,

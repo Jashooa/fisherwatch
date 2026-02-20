@@ -231,6 +231,26 @@ impl FisherWatchApp {
 }
 
 // ---------------------------------------------------------------------------
+// Graceful shutdown
+// ---------------------------------------------------------------------------
+
+impl Drop for FisherWatchApp {
+    fn drop(&mut self) {
+        // When the window closes, eframe drops FisherWatchApp.  At that point
+        // the event loop is already gone, so blocking briefly here is fine.
+        // We signal the bot to stop and join its thread so that:
+        //   - the bot thread exits cleanly rather than being killed mid-cast
+        //   - the AudioListener is dropped, which in turn signals the PipeWire
+        //     thread to quit via its own Drop impl
+        //   - any panic in the bot thread is surfaced to stderr
+        if let Some(handle) = self.bot_handle.take() {
+            handle.stop();
+            handle.join();
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // eframe::App — called every frame by the egui event loop
 // ---------------------------------------------------------------------------
 
