@@ -188,8 +188,6 @@ fn run_pipewire(
     ready_tx: crossbeam_channel::Sender<Result<String, String>>,
     quit_rx: pw::channel::Receiver<()>,
 ) -> Result<()> {
-    pw::init();
-
     let mainloop =
         pw::main_loop::MainLoopRc::new(None).context("Failed to create PipeWire MainLoop")?;
     let context = pw::context::ContextRc::new(&mainloop, None)
@@ -458,11 +456,6 @@ fn run_pipewire(
     // explicit stop).  The `process` callback fires on the RT thread;
     // everything else on this thread is idle.
     mainloop.run();
-
-    // Clean-up (reached when the quit channel causes `mainloop.quit()`).
-    unsafe {
-        pw::deinit();
-    }
 
     Ok(())
 }

@@ -1,4 +1,5 @@
 mod audio_listener;
+use pipewire as pw;
 mod bot;
 mod config;
 mod config_editor;
@@ -10,6 +11,13 @@ use anyhow::Result;
 use crossbeam_channel::bounded;
 
 fn main() -> Result<()> {
+    // Initialise PipeWire once for the lifetime of the process.
+    // pw::init() / pw::deinit() maintain a global refcount in libpipewire;
+    // after deinit() zeros it out, global state (thread pools, plugin
+    // loaders, etc.) cannot be safely re-initialised, so we call init()
+    // exactly once here rather than inside the per-session PipeWire thread.
+    pw::init();
+
     // Set up the channel-based logger.  The sending half goes to the logger
     // (which `log::info!` etc. write into from any thread), the receiving
     // half goes to the GUI so it can display the entries.
