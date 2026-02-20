@@ -30,15 +30,6 @@ pub struct Config {
     pub app_name_match: String,
 }
 
-impl Config {
-    /// Return all key codes that the virtual keyboard needs to register.
-    pub fn required_keys(&self) -> Vec<KeyCode> {
-        let mut keys = vec![self.cast_key, self.interact_key];
-        keys.dedup();
-        keys
-    }
-}
-
 impl Default for Config {
     fn default() -> Self {
         Self {

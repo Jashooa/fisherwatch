@@ -100,9 +100,10 @@ impl VirtualKeyboard {
     /// Create a new virtual keyboard that registers all keys needed by the config.
     pub fn new(config: &Config) -> Result<Self> {
         let mut keyset = AttributeSet::<KeyCode>::new();
-        for key in config.required_keys() {
-            keyset.insert(key);
-        }
+        // AttributeSet is a bitset — inserting the same key twice is a no-op,
+        // so no explicit deduplication is needed if cast_key == interact_key.
+        keyset.insert(config.cast_key);
+        keyset.insert(config.interact_key);
 
         let device = VirtualDevice::builder()?
             .name("fisherwatch-vkbd")
