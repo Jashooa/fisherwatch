@@ -80,7 +80,7 @@ impl AudioListener {
         let app_name = config.app_name_match.clone();
 
         // One-shot channel so the PW thread can tell us it's ready (or failed).
-        let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<Result<String, String>>(1);
+        let (ready_tx, ready_rx) = crossbeam_channel::bounded::<Result<String, String>>(1);
 
         // Cross-thread channel integrated with the PW mainloop.  Sending a
         // message on `quit_tx` wakes the mainloop and triggers `quit()`.
@@ -115,11 +115,11 @@ impl AudioListener {
                     break;
                 }
                 Ok(Err(msg)) => bail!("PipeWire setup failed: {}", msg),
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
                     // Not ready yet — loop around and re-check the stop flag.
                     continue;
                 }
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {
                     bail!("PipeWire thread exited before signalling readiness");
                 }
             }
@@ -185,7 +185,7 @@ fn run_pipewire(
     db_threshold: f32,
     cooldown: Duration,
     tx: Sender<AudioEvent>,
-    ready_tx: std::sync::mpsc::SyncSender<Result<String, String>>,
+    ready_tx: crossbeam_channel::Sender<Result<String, String>>,
     quit_rx: pw::channel::Receiver<()>,
 ) -> Result<()> {
     pw::init();
