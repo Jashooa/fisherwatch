@@ -96,7 +96,15 @@ fn run_inner(config: &Config, stop: &AtomicBool) -> anyhow::Result<()> {
     log::info!("Connecting to PipeWire audio...");
     let listener = AudioListener::new(config, stop)?;
 
-    log::info!("Fishing loop started");
+    let startup_delay = Duration::from_secs(5);
+    log::info!(
+        "Fishing loop starting in {:.0}s...",
+        startup_delay.as_secs_f64()
+    );
+
+    if !interruptible_sleep(startup_delay, stop) {
+        return Ok(()); // give the user a moment to switch to WoW before we start
+    }
 
     while !stop.load(Ordering::Relaxed) {
         // === CAST ==========================================================
