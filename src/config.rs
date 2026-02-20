@@ -1,5 +1,4 @@
 use evdev::KeyCode;
-use rand::Rng;
 use std::time::Duration;
 
 /// Central configuration for the fishing bot.
@@ -32,22 +31,6 @@ pub struct Config {
 }
 
 impl Config {
-    /// Return a random Duration between `react_delay_min` and `react_delay_max`.
-    pub fn react_delay(&self) -> Duration {
-        let min_ms = self.react_delay_min.as_millis() as u64;
-        let max_ms = self.react_delay_max.as_millis() as u64;
-        let ms = rand::rng().random_range(min_ms..=max_ms);
-        Duration::from_millis(ms)
-    }
-
-    /// Return a random Duration between `recast_delay_min` and `recast_delay_max`.
-    pub fn recast_delay(&self) -> Duration {
-        let min_ms = self.recast_delay_min.as_millis() as u64;
-        let max_ms = self.recast_delay_max.as_millis() as u64;
-        let ms = rand::rng().random_range(min_ms..=max_ms);
-        Duration::from_millis(ms)
-    }
-
     /// Return all key codes that the virtual keyboard needs to register.
     pub fn required_keys(&self) -> Vec<KeyCode> {
         let mut keys = vec![self.cast_key, self.interact_key];

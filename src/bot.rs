@@ -1,6 +1,7 @@
 use crate::audio_listener::AudioListener;
 use crate::config::Config;
 use crate::virtual_keyboard::VirtualKeyboard;
+use rand::Rng;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
@@ -130,7 +131,7 @@ fn run_inner(config: &Config, stop: &AtomicBool) -> anyhow::Result<()> {
                 );
 
                 // Random human-like delay before pressing the interact key.
-                let react = config.react_delay();
+                let react = random_delay(config.react_delay_min, config.react_delay_max);
                 log::info!("Reacting in {:.0}ms...", react.as_millis());
                 if !interruptible_sleep(react, stop) {
                     break;
@@ -151,7 +152,7 @@ fn run_inner(config: &Config, stop: &AtomicBool) -> anyhow::Result<()> {
         }
 
         // === RECAST DELAY ==================================================
-        let recast = config.recast_delay();
+        let recast = random_delay(config.recast_delay_min, config.recast_delay_max);
         log::info!("Waiting {:.1}s before next cast...", recast.as_secs_f64());
         if !interruptible_sleep(recast, stop) {
             break;
@@ -162,8 +163,18 @@ fn run_inner(config: &Config, stop: &AtomicBool) -> anyhow::Result<()> {
 }
 
 // ---------------------------------------------------------------------------
-// Interruptible helpers
+// Helpers
 // ---------------------------------------------------------------------------
+
+/// Return a random [`Duration`] uniformly sampled between `min` and `max`.
+///
+/// Keeping the random sampling here (rather than on [`Config`]) means
+/// `Config` stays a plain, deterministic data type that is easy to test.
+fn random_delay(min: Duration, max: Duration) -> Duration {
+    let min_ms = min.as_millis() as u64;
+    let max_ms = max.as_millis() as u64;
+    Duration::from_millis(rand::rng().random_range(min_ms..=max_ms))
+}
 
 /// Sleep for `duration`, but check `stop` every 100 ms so the bot can be
 /// halted promptly.
