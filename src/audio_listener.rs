@@ -168,18 +168,9 @@ impl Drop for AudioListener {
 // PipeWire thread entry-point
 // ---------------------------------------------------------------------------
 
-/// Runs on a dedicated thread.  Two phases:
-///
-/// **Phase 1 – Discovery**
-///   Enumerate the PipeWire graph via the Registry.  For every `Node` whose
-///   `application.name` property contains `app_name_match` (case-insensitive),
-///   grab its `object.serial` and quit the main-loop to proceed.
-///
-/// **Phase 2 – Capture**
-///   Create an audio capture `Stream` with `TARGET_OBJECT` set to the serial
-///   we found, negotiate F32LE format, and run the main-loop indefinitely.
-///   The `process` callback computes RMS dB per buffer and, when the threshold
-///   is exceeded, sends an `AudioEvent` to the fishing loop.
+/// Coordinator for the PipeWire thread.  Sets up the shared mainloop,
+/// context, core, and registry, attaches the quit channel, then delegates
+/// to [`discover_node`] (Phase 1) and [`run_capture_stream`] (Phase 2).
 fn run_pipewire(
     app_name_match: &str,
     db_threshold: f32,
@@ -199,22 +190,49 @@ fn run_pipewire(
         .get_registry_rc()
         .context("Failed to get PipeWire Registry")?;
 
-    // Attach the quit receiver to the mainloop.  When the owning thread (or
-    // the Drop impl) sends `()`, the mainloop quits so this thread can exit.
+    // Attach the quit receiver to the mainloop.  This lives for the full
+    // duration of run_pipewire, covering both phases, so either phase can be
+    // interrupted by the stop button or AudioListener::drop.
     let _quit_listener = quit_rx.attach(mainloop.loop_(), {
         let ml = mainloop.clone();
         move |()| ml.quit()
     });
 
-    // -----------------------------------------------------------------------
-    // Phase 1: Find WoW's audio node via the registry.
-    // -----------------------------------------------------------------------
-    //
+    let (serial, display) = discover_node(&mainloop, &registry, app_name_match)?;
+    run_capture_stream(
+        &core,
+        &mainloop,
+        serial,
+        display,
+        tx,
+        db_threshold,
+        cooldown,
+        ready_tx,
+    )?;
+
+    Ok(())
+}
+
+/// Phase 1 — Enumerate the PipeWire graph via the Registry to find the first
+/// `Node` whose `application.name` property contains `app_name_match`
+/// (case-insensitive).
+///
+/// Blocks on `mainloop.run()` until a matching node is found (at which point
+/// the registry callback calls `mainloop.quit()`), or until the quit channel
+/// fires.  Returns `(object_serial, human_readable_display_info)` on success,
+/// or an error if the mainloop exited without finding a match.
+///
+/// The registry listener is dropped before returning, so it cannot fire again
+/// and interrupt the Phase 2 capture mainloop.
+fn discover_node(
+    mainloop: &pw::main_loop::MainLoopRc,
+    registry: &pw::registry::RegistryRc,
+    app_name_match: &str,
+) -> Result<(String, String)> {
     // `target_serial` and `target_display` are populated by the registry
     // listener when it spots a matching node.  They live in Rc<RefCell<>>
     // because the listener closure and the code after `mainloop.run()` both
     // need access, and everything is single-threaded on the PW thread.
-
     let target_serial: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
     let target_display: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
 
@@ -281,8 +299,7 @@ fn run_pipewire(
     mainloop.run();
 
     // Grab the results.  If the mainloop was quit via the quit channel rather
-    // than the registry callback, `target_serial` will be None and we return
-    // an error (which the bot thread handles gracefully).
+    // than the registry callback, `target_serial` will be None and we bail.
     let serial = target_serial
         .borrow()
         .clone()
@@ -292,15 +309,29 @@ fn run_pipewire(
         .clone()
         .unwrap_or_else(|| "unknown".into());
 
-    // Drop the registry listener — we don't need it during phase 2 and leaving
-    // it active would call `ml.quit()` again if another WoW node appears,
-    // which would interrupt our capture main-loop.
-    drop(_registry_listener);
+    // `_registry_listener` is dropped here — we don't need it during phase 2
+    // and leaving it active would call `ml.quit()` again if another WoW node
+    // appears, which would interrupt the capture main-loop.
+    Ok((serial, display))
+}
 
-    // -----------------------------------------------------------------------
-    // Phase 2: Create a capture stream targeting the discovered node.
-    // -----------------------------------------------------------------------
-
+/// Phase 2 — Create an audio capture `Stream` targeting `serial`, negotiate
+/// F32LE format, and block on the mainloop until the quit channel fires.
+///
+/// Sends `Ok(display)` on `ready_tx` once the stream is connected, signalling
+/// to [`AudioListener::new`] that capture is underway.  The `process` callback
+/// (which runs on PipeWire's RT thread) computes RMS dB per buffer and posts
+/// an [`AudioEvent`] to the fishing loop whenever the threshold is exceeded.
+fn run_capture_stream(
+    core: &pw::core::CoreRc,
+    mainloop: &pw::main_loop::MainLoopRc,
+    serial: String,
+    display: String,
+    tx: Sender<AudioEvent>,
+    db_threshold: f32,
+    cooldown: Duration,
+    ready_tx: crossbeam_channel::Sender<Result<String, String>>,
+) -> Result<()> {
     // Stream properties tell PipeWire what kind of stream we are and which
     // node to connect to.
     let mut props = properties! {
@@ -314,7 +345,7 @@ fn run_pipewire(
     // plays through the speakers, but we also receive a copy of its samples.
     props.insert(*pw::keys::TARGET_OBJECT, serial);
 
-    let stream = pw::stream::StreamBox::new(&core, "fisherwatch", props)
+    let stream = pw::stream::StreamBox::new(core, "fisherwatch", props)
         .context("Failed to create PipeWire stream")?;
 
     // User-data that lives inside the stream and is passed to every callback.
@@ -387,12 +418,10 @@ fn run_pipewire(
 
             let db = compute_rms_db(bytes, n_channels, n_samples);
 
-            // -----------------------------------------------------------
             // Threshold + cooldown check.
             //
             // Because the `process` callback gives us `&mut StreamData` we
             // can update `last_trigger` directly — no Mutex needed.
-            // -----------------------------------------------------------
             if db >= user_data.db_threshold {
                 let now = Instant::now();
                 if now.duration_since(user_data.last_trigger) >= user_data.cooldown {
