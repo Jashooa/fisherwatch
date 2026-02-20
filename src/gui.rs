@@ -32,7 +32,7 @@ const MAX_LOG_ENTRIES: usize = 1000;
 /// │  └──────────────────────────────────────┘│
 /// └──────────────────────────────────────────┘
 /// ```
-pub struct FisherWatchApp {
+pub(crate) struct FisherWatchApp {
     /// Receiving end of the channel-logger.  Every `log::info!` / `log::warn!`
     /// etc. from any thread ends up here as a pre-formatted string.
     log_rx: Receiver<String>,
@@ -53,7 +53,7 @@ pub struct FisherWatchApp {
 
 impl FisherWatchApp {
     /// Create the app with the default config and the log-channel receiver.
-    pub fn new(log_rx: Receiver<String>) -> Self {
+    pub(crate) fn new(log_rx: Receiver<String>) -> Self {
         Self {
             log_rx,
             logs: VecDeque::with_capacity(MAX_LOG_ENTRIES),

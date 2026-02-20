@@ -9,13 +9,13 @@ use crate::config::Config;
 // Virtual keyboard (uinput device)
 // ---------------------------------------------------------------------------
 
-pub struct VirtualKeyboard {
+pub(crate) struct VirtualKeyboard {
     device: VirtualDevice,
 }
 
 impl VirtualKeyboard {
     /// Create a new virtual keyboard that registers all keys needed by the config.
-    pub fn new(config: &Config) -> Result<Self> {
+    pub(crate) fn new(config: &Config) -> Result<Self> {
         let mut keyset = AttributeSet::<KeyCode>::new();
         // AttributeSet is a bitset — inserting the same key twice is a no-op,
         // so no explicit deduplication is needed if cast_key == interact_key.
@@ -36,7 +36,7 @@ impl VirtualKeyboard {
 
     /// Press and release a key with a short, randomised hold duration to
     /// look a little more human.
-    pub fn tap(&mut self, key: KeyCode) -> Result<()> {
+    pub(crate) fn tap(&mut self, key: KeyCode) -> Result<()> {
         let hold_ms = rand::rng().random_range(18..=45);
 
         self.device.emit(&[*KeyEvent::new(key, 1)])?;

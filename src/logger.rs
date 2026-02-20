@@ -40,7 +40,7 @@ impl log::Log for ChannelLogger {
 /// Must be called **once**, before any `log::info!` / `log::warn!` / etc.
 /// calls.  `tx` is the sending half of a bounded crossbeam channel whose
 /// receiving end is owned by the GUI.
-pub fn init(tx: Sender<String>) {
+pub(crate) fn init(tx: Sender<String>) {
     log::set_boxed_logger(Box::new(ChannelLogger { tx }))
         .expect("logger already initialised — init() must only be called once");
     log::set_max_level(log::LevelFilter::Info);

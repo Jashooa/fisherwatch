@@ -32,7 +32,7 @@ enum AudioEvent {
 ///   3. Computes RMS dB in the real-time `process` callback and sends
 ///      an [`AudioEvent`] over a crossbeam channel when the threshold is
 ///      exceeded.
-pub struct AudioListener {
+pub(crate) struct AudioListener {
     /// Receiving end — the fishing loop reads from here.
     rx: Receiver<AudioEvent>,
     /// Keep the PipeWire thread alive for the lifetime of the listener.
@@ -73,7 +73,7 @@ impl AudioListener {
     ///
     /// The `stop` flag is checked periodically so the caller can abort the
     /// (potentially long) wait for the target audio node to appear.
-    pub fn new(config: &Config, stop: &AtomicBool) -> Result<Self> {
+    pub(crate) fn new(config: &Config, stop: &AtomicBool) -> Result<Self> {
         let (tx, rx) = bounded(16);
         let db_threshold = config.db_threshold;
         let cooldown = config.detection_cooldown;
@@ -134,7 +134,7 @@ impl AudioListener {
 
     /// Block until a splash is detected **or** `timeout` elapses.
     /// Returns the detected dB value on success.
-    pub fn wait_for_splash(&self, timeout: Duration) -> Result<f32> {
+    pub(crate) fn wait_for_splash(&self, timeout: Duration) -> Result<f32> {
         match self.rx.recv_timeout(timeout) {
             Ok(AudioEvent::SplashDetected(db)) => Ok(db),
             Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
@@ -152,7 +152,7 @@ impl AudioListener {
     /// Drain any pending splash events.  Call this between cast cycles so that
     /// stale detections (e.g. from the cast sound itself) don't immediately
     /// trigger a catch.
-    pub fn drain(&self) {
+    pub(crate) fn drain(&self) {
         while self.rx.try_recv().is_ok() {}
     }
 }

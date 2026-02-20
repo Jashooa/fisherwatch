@@ -10,23 +10,23 @@ use crate::keys::{SELECTABLE_KEYS, key_index};
 /// Mirror of [`Config`] using primitive types that are convenient for egui's
 /// `DragValue` and `ComboBox` widgets.  Converted to / from a real `Config`
 /// when the bot is started.
-pub struct ConfigEditor {
-    pub cast_key_idx: usize,
-    pub interact_key_idx: usize,
-    pub db_threshold: f32,
-    pub cast_delay_ms: u32,
-    pub listen_timeout_ms: u32,
-    pub react_delay_min_ms: u32,
-    pub react_delay_max_ms: u32,
-    pub recast_delay_min_ms: u32,
-    pub recast_delay_max_ms: u32,
-    pub detection_cooldown_ms: u32,
-    pub app_name_match: String,
+pub(crate) struct ConfigEditor {
+    pub(crate) cast_key_idx: usize,
+    pub(crate) interact_key_idx: usize,
+    pub(crate) db_threshold: f32,
+    pub(crate) cast_delay_ms: u32,
+    pub(crate) listen_timeout_ms: u32,
+    pub(crate) react_delay_min_ms: u32,
+    pub(crate) react_delay_max_ms: u32,
+    pub(crate) recast_delay_min_ms: u32,
+    pub(crate) recast_delay_max_ms: u32,
+    pub(crate) detection_cooldown_ms: u32,
+    pub(crate) app_name_match: String,
 }
 
 impl ConfigEditor {
     /// Populate the editor from an existing [`Config`].
-    pub fn from_config(config: &Config) -> Self {
+    pub(crate) fn from_config(config: &Config) -> Self {
         Self {
             cast_key_idx: key_index(config.cast_key),
             interact_key_idx: key_index(config.interact_key),
@@ -43,7 +43,7 @@ impl ConfigEditor {
     }
 
     /// Build a [`Config`] from the current editor values.
-    pub fn to_config(&self) -> Config {
+    pub(crate) fn to_config(&self) -> Config {
         Config {
             cast_key: SELECTABLE_KEYS[self.cast_key_idx],
             interact_key: SELECTABLE_KEYS[self.interact_key_idx],

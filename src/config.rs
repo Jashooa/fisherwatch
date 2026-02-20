@@ -3,31 +3,31 @@ use std::time::Duration;
 
 /// Central configuration for the fishing bot.
 #[derive(Debug, Clone)]
-pub struct Config {
+pub(crate) struct Config {
     /// The key to press to cast the fishing line (default: 1).
-    pub cast_key: KeyCode,
+    pub(crate) cast_key: KeyCode,
     /// The key to press to interact with the bobber (default: 6).
-    pub interact_key: KeyCode,
+    pub(crate) interact_key: KeyCode,
     /// RMS amplitude threshold (in dB) above which a splash is detected.
-    pub db_threshold: f32,
+    pub(crate) db_threshold: f32,
     /// How long to wait after casting before listening (lets the cast animation/sound finish).
-    pub cast_delay: Duration,
+    pub(crate) cast_delay: Duration,
     /// Maximum time to wait for a splash before re-casting.
-    pub listen_timeout: Duration,
+    pub(crate) listen_timeout: Duration,
     /// Minimum reaction delay between detecting a splash and pressing the interact key.
-    pub react_delay_min: Duration,
+    pub(crate) react_delay_min: Duration,
     /// Maximum reaction delay between detecting a splash and pressing the interact key.
-    pub react_delay_max: Duration,
+    pub(crate) react_delay_max: Duration,
     /// Minimum delay after looting / before the next cast (covers loot window + GCD).
-    pub recast_delay_min: Duration,
+    pub(crate) recast_delay_min: Duration,
     /// Maximum delay after looting / before the next cast (covers loot window + GCD).
-    pub recast_delay_max: Duration,
+    pub(crate) recast_delay_max: Duration,
     /// Cooldown after a splash detection to ignore further spikes (prevents double-triggers).
-    pub detection_cooldown: Duration,
+    pub(crate) detection_cooldown: Duration,
     /// Substring to match against the `application.name` property of PipeWire nodes.
     /// Used to automatically discover WoW's audio output node without any manual
     /// PipeWire/loopback setup. Case-insensitive.
-    pub app_name_match: String,
+    pub(crate) app_name_match: String,
 }
 
 impl Default for Config {

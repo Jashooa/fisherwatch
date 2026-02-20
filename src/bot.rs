@@ -16,14 +16,14 @@ use std::time::{Duration, Instant};
 /// Keeps ownership of the [`std::thread::JoinHandle`] and the
 /// [`AtomicBool`] stop flag so callers (e.g. the GUI) don't have to deal
 /// with raw threading primitives directly.
-pub struct BotHandle {
+pub(crate) struct BotHandle {
     handle: thread::JoinHandle<()>,
     stop_flag: Arc<AtomicBool>,
 }
 
 impl BotHandle {
     /// Spawn the bot thread with the given config and return a handle.
-    pub fn spawn(config: Config) -> Self {
+    pub(crate) fn spawn(config: Config) -> Self {
         let stop_flag = Arc::new(AtomicBool::new(false));
         let stop = stop_flag.clone();
 
@@ -38,19 +38,19 @@ impl BotHandle {
     /// Signal the bot thread to stop.  The thread will notice within ~100 ms
     /// and wind down gracefully.  Use [`is_finished`](Self::is_finished) or
     /// [`join`](Self::join) to wait for it to actually exit.
-    pub fn stop(&self) {
+    pub(crate) fn stop(&self) {
         self.stop_flag.store(true, Ordering::Relaxed);
     }
 
     /// Check whether the underlying thread has finished executing.
-    pub fn is_finished(&self) -> bool {
+    pub(crate) fn is_finished(&self) -> bool {
         self.handle.is_finished()
     }
 
     /// Block until the bot thread exits, consuming the handle.
     /// Any panic in the bot thread is silently discarded (it will already
     /// have been logged to stderr).
-    pub fn join(self) {
+    pub(crate) fn join(self) {
         let _ = self.handle.join();
     }
 }
