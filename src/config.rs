@@ -6,15 +6,15 @@ use std::time::Duration;
 pub(crate) struct Config {
     /// The key to press to cast the fishing line (default: 1).
     pub(crate) cast_key: KeyCode,
-    /// The key to press to interact with the bobber (default: 6).
+    /// The key to press to interact with the bobber (default: H).
     pub(crate) interact_key: KeyCode,
-    /// The key bound to the lure item.
+    /// The key bound to the lure item (default: 2).
     pub(crate) lure_key: KeyCode,
-    /// The key bound to the fishing rod.
+    /// The key bound to the fishing rod (default: 3).
     pub(crate) fishing_rod_key: KeyCode,
     /// Time between lure applications.
     pub(crate) lure_duration: Duration,
-    /// RMS amplitude threshold (in dB) above which a splash is detected.
+    /// RMS amplitude threshold in dB (default: -20).
     pub(crate) db_threshold: f32,
     /// How long to wait after casting before listening (lets the cast animation/sound finish).
     pub(crate) cast_delay: Duration,
@@ -39,12 +39,12 @@ pub(crate) struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            cast_key: KeyCode::KEY_0,
-            interact_key: KeyCode::KEY_0,
-            lure_key: KeyCode::KEY_0,
-            fishing_rod_key: KeyCode::KEY_0,
+            cast_key: KeyCode::KEY_1,
+            interact_key: KeyCode::KEY_H,
+            lure_key: KeyCode::KEY_2,
+            fishing_rod_key: KeyCode::KEY_3,
             lure_duration: Duration::from_secs(600),
-            db_threshold: -22.0,
+            db_threshold: -20.0,
             cast_delay: Duration::from_millis(2000),
             listen_timeout: Duration::from_secs(25),
             react_delay_min: Duration::from_millis(250),
@@ -54,5 +54,24 @@ impl Default for Config {
             detection_cooldown: Duration::from_millis(500),
             app_name_match: "World of Warcraft".to_string(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Config;
+    use evdev::KeyCode;
+    use std::time::Duration;
+
+    #[test]
+    fn defaults_use_requested_keys_and_threshold() {
+        let config = Config::default();
+
+        assert_eq!(config.cast_key, KeyCode::KEY_1);
+        assert_eq!(config.interact_key, KeyCode::KEY_H);
+        assert_eq!(config.lure_key, KeyCode::KEY_2);
+        assert_eq!(config.fishing_rod_key, KeyCode::KEY_3);
+        assert_eq!(config.db_threshold, -20.0);
+        assert_eq!(config.lure_duration, Duration::from_secs(600));
     }
 }

@@ -172,12 +172,12 @@ next time you press Start.
 
 | Setting | Default | Description |
 |---|---|---|
-| **Cast key** | `0` | Key bound to your fishing macro in WoW |
-| **Interact key** | `0` | Key bound to your interact / right-click macro |
-| **Lure key** | `0` | Key bound to your lure item |
-| **Fishing rod key** | `0` | Key used after the lure key to apply the lure |
+| **Cast key** | `1` | Key bound to your fishing macro in WoW |
+| **Interact key** | `H` | Key bound to your interact / right-click macro |
+| **Lure key** | `2` | Key bound to your lure item |
+| **Fishing rod key** | `3` | Key used after the lure key to apply the lure |
 | **Lure duration** | `600 s` | Time between lure applications (10 minutes) |
-| **dB threshold** | `-22 dB` | RMS level above which a splash is detected. Lower = more sensitive |
+| **dB threshold** | `-20 dB` | RMS level above which a splash is detected. Lower = more sensitive |
 | **Cast delay** | `2000 ms` | Time to wait after casting before listening starts (lets the cast sound fade) |
 | **Listen timeout** | `25 000 ms` | How long to wait for a splash before recasting |
 | **React delay** | `250 – 850 ms` | Random delay between detecting the splash and pressing the interact key |
@@ -205,13 +205,14 @@ A good starting point is `-20 dB`. The threshold should sit comfortably
 
 ### WoW setup
 
-Bind your fishing/cast key to, say, `1`. Bind the built-in Interact With Target key (default: not bound — set it in Key Bindings → Targeting → *Interact With Target*) to another key, say `2`. Set **Cast key** = `1` and **Interact key** = `2` in fisherwatch.
+Bind your fishing/cast key to `1` and the built-in Interact With Target key to
+`H` (set it in Key Bindings → Targeting → *Interact With Target*). These are
+the fisherwatch defaults. Bind your lure item to `2` and the action that
+applies it using the fishing rod to `3`.
 
-To refresh a lure, bind **Lure key** to the lure item and **Fishing rod key**
-to the action that applies it. fisherwatch presses these in that order when it
-starts and again after **Lure duration** has elapsed. The timer is retained
-when you stop and restart the bot while fisherwatch stays open; closing the
-application resets it.
+fisherwatch presses the lure key then rod key at startup and again after
+**Lure duration** has elapsed. The timer is retained when you stop and restart
+the bot while fisherwatch stays open; closing the application resets it.
 
 ### Alternative: Better Fishing addon
 
