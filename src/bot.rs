@@ -23,7 +23,7 @@ pub(crate) struct BotHandle {
     stop_flag: Arc<AtomicBool>,
 }
 
-/// Tracks the last successful lure application across bot sessions.
+/// Tracks the last lure completion time across bot sessions.
 #[derive(Default)]
 pub(crate) struct LureSchedule {
     last_applied: Mutex<Option<Instant>>,
@@ -41,11 +41,11 @@ impl LureSchedule {
         }
     }
 
-    fn record_applied_at(&self, now: Instant) {
+    fn record_completion_at(&self, completed_at: Instant) {
         *self
             .last_applied
             .lock()
-            .expect("lure schedule mutex poisoned") = Some(now);
+            .expect("lure schedule mutex poisoned") = Some(completed_at);
     }
 }
 
@@ -210,7 +210,7 @@ fn run_inner(
 // ---------------------------------------------------------------------------
 
 /// Apply the lure when it has never been used or its configured duration has
-/// elapsed. Wait five seconds between selecting the lure and using the rod.
+/// elapsed. Use the lure on the rod, then wait five seconds for the cast.
 fn apply_lure_if_due(
     keyboard: &mut VirtualKeyboard,
     config: &Config,
@@ -223,15 +223,16 @@ fn apply_lure_if_due(
 
     log::info!("Applying lure...");
     keyboard.tap(config.lure_key)?;
+    keyboard.tap(config.fishing_rod_key)?;
+    let completion_time = Instant::now() + LURE_CAST_DELAY;
+    lure_schedule.record_completion_at(completion_time);
     log::info!(
-        "Waiting {:.0}s before using the fishing rod...",
+        "Waiting {:.0}s for the lure cast to complete...",
         LURE_CAST_DELAY.as_secs_f64()
     );
     if !interruptible_sleep(LURE_CAST_DELAY, stop) {
         return Ok(false);
     }
-    keyboard.tap(config.fishing_rod_key)?;
-    lure_schedule.record_applied_at(Instant::now());
     log::info!(
         "Lure applied; it will be refreshed after {:.0}s.",
         config.lure_duration.as_secs_f64()
@@ -299,18 +300,22 @@ fn wait_for_splash_interruptible(
 
 #[cfg(test)]
 mod tests {
-    use super::LureSchedule;
+    use super::{LURE_CAST_DELAY, LureSchedule};
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
     #[test]
     fn lure_timer_persists_between_sessions_and_expires_at_duration() {
         let schedule = Arc::new(LureSchedule::default());
-        let applied_at = Instant::now();
+        let applied_at = Instant::now() + LURE_CAST_DELAY;
         let duration = Duration::from_secs(600);
 
         assert!(schedule.is_due_at(applied_at, duration));
-        schedule.record_applied_at(applied_at);
+        schedule.record_completion_at(applied_at);
+        assert!(!schedule.is_due_at(
+            applied_at - Duration::from_millis(1),
+            Duration::from_millis(1)
+        ));
 
         let next_session_schedule = Arc::clone(&schedule);
         assert!(

@@ -177,7 +177,7 @@ next time you press Start.
 | **Lure key** | `2` | Key bound to your lure item |
 | **Fishing rod key** | `3` | Key used after the lure key to apply the lure |
 | **Lure duration** | `600 s` | Time between lure applications (10 minutes) |
-| **dB threshold** | `-20 dB` | RMS level above which a splash is detected. Lower = more sensitive |
+| **dB threshold** | `-24 dB` | RMS level above which a splash is detected. Lower = more sensitive |
 | **Cast delay** | `2000 ms` | Time to wait after casting before listening starts (lets the cast sound fade) |
 | **Listen timeout** | `25 000 ms` | How long to wait for a splash before recasting |
 | **React delay** | `250 – 850 ms` | Random delay between detecting the splash and pressing the interact key |
@@ -200,7 +200,7 @@ audio levels.
 3. Lower the threshold if the bot misses splashes; raise it if ambient sounds
    trigger false positives.
 
-A good starting point is `-20 dB`. The threshold should sit comfortably
+A good starting point is `-24 dB`. The threshold should sit comfortably
 *between* your loudest ambient noise level and the quietest splash you hear.
 
 ### WoW setup
@@ -210,10 +210,10 @@ Bind your fishing/cast key to `1` and the built-in Interact With Target key to
 the fisherwatch defaults. Bind your lure item to `2` and the action that
 applies it using the fishing rod to `3`.
 
-fisherwatch presses the lure key, waits five seconds, then presses the rod key
-at startup and again after **Lure duration** has elapsed. The timer is retained
-when you stop and restart the bot while fisherwatch stays open; closing the
-application resets it.
+fisherwatch presses the lure key, then the rod key, and waits five seconds
+for the lure cast to complete. It does this at startup and after **Lure
+duration** has elapsed. The timer is retained when you stop and restart the
+bot while fisherwatch stays open; closing the application resets it.
 
 ### Alternative: Better Fishing addon
 

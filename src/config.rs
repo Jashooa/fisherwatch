@@ -14,7 +14,7 @@ pub(crate) struct Config {
     pub(crate) fishing_rod_key: KeyCode,
     /// Time between lure applications.
     pub(crate) lure_duration: Duration,
-    /// RMS amplitude threshold in dB (default: -20).
+    /// RMS amplitude threshold in dB (default: -24).
     pub(crate) db_threshold: f32,
     /// How long to wait after casting before listening (lets the cast animation/sound finish).
     pub(crate) cast_delay: Duration,
@@ -44,7 +44,7 @@ impl Default for Config {
             lure_key: KeyCode::KEY_2,
             fishing_rod_key: KeyCode::KEY_3,
             lure_duration: Duration::from_secs(600),
-            db_threshold: -20.0,
+            db_threshold: -24.0,
             cast_delay: Duration::from_millis(2000),
             listen_timeout: Duration::from_secs(25),
             react_delay_min: Duration::from_millis(250),
@@ -71,7 +71,7 @@ mod tests {
         assert_eq!(config.interact_key, KeyCode::KEY_H);
         assert_eq!(config.lure_key, KeyCode::KEY_2);
         assert_eq!(config.fishing_rod_key, KeyCode::KEY_3);
-        assert_eq!(config.db_threshold, -20.0);
+        assert_eq!(config.db_threshold, -24.0);
         assert_eq!(config.lure_duration, Duration::from_secs(600));
     }
 }
