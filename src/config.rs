@@ -8,6 +8,12 @@ pub(crate) struct Config {
     pub(crate) cast_key: KeyCode,
     /// The key to press to interact with the bobber (default: 6).
     pub(crate) interact_key: KeyCode,
+    /// The key bound to the lure item.
+    pub(crate) lure_key: KeyCode,
+    /// The key bound to the fishing rod.
+    pub(crate) fishing_rod_key: KeyCode,
+    /// Time between lure applications.
+    pub(crate) lure_duration: Duration,
     /// RMS amplitude threshold (in dB) above which a splash is detected.
     pub(crate) db_threshold: f32,
     /// How long to wait after casting before listening (lets the cast animation/sound finish).
@@ -35,6 +41,9 @@ impl Default for Config {
         Self {
             cast_key: KeyCode::KEY_0,
             interact_key: KeyCode::KEY_0,
+            lure_key: KeyCode::KEY_0,
+            fishing_rod_key: KeyCode::KEY_0,
+            lure_duration: Duration::from_secs(600),
             db_threshold: -22.0,
             cast_delay: Duration::from_millis(2000),
             listen_timeout: Duration::from_secs(25),

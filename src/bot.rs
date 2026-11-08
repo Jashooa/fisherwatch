@@ -2,8 +2,8 @@ use crate::audio_listener::AudioListener;
 use crate::config::Config;
 use crate::virtual_keyboard::VirtualKeyboard;
 use rand::Rng;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -21,15 +21,41 @@ pub(crate) struct BotHandle {
     stop_flag: Arc<AtomicBool>,
 }
 
+/// Tracks the last successful lure application across bot sessions.
+#[derive(Default)]
+pub(crate) struct LureSchedule {
+    last_applied: Mutex<Option<Instant>>,
+}
+
+impl LureSchedule {
+    fn is_due_at(&self, now: Instant, duration: Duration) -> bool {
+        let last_applied = *self
+            .last_applied
+            .lock()
+            .expect("lure schedule mutex poisoned");
+        match last_applied {
+            None => true,
+            Some(last) => now.saturating_duration_since(last) >= duration,
+        }
+    }
+
+    fn record_applied_at(&self, now: Instant) {
+        *self
+            .last_applied
+            .lock()
+            .expect("lure schedule mutex poisoned") = Some(now);
+    }
+}
+
 impl BotHandle {
     /// Spawn the bot thread with the given config and return a handle.
-    pub(crate) fn spawn(config: Config) -> Self {
+    pub(crate) fn spawn(config: Config, lure_schedule: Arc<LureSchedule>) -> Self {
         let stop_flag = Arc::new(AtomicBool::new(false));
         let stop = stop_flag.clone();
 
         let handle = thread::Builder::new()
             .name("bot".into())
-            .spawn(move || run(config, stop))
+            .spawn(move || run(config, stop, lure_schedule))
             .expect("failed to spawn bot thread");
 
         BotHandle { handle, stop_flag }
@@ -65,8 +91,8 @@ impl BotHandle {
 /// cast → listen → catch loop until `stop` is set to `true` or an
 /// unrecoverable error occurs.  All output goes through the `log` crate so
 /// the GUI's channel logger picks it up automatically.
-fn run(config: Config, stop: Arc<AtomicBool>) {
-    if let Err(e) = run_inner(&config, &stop) {
+fn run(config: Config, stop: Arc<AtomicBool>, lure_schedule: Arc<LureSchedule>) {
+    if let Err(e) = run_inner(&config, &stop, &lure_schedule) {
         log::error!("Bot error: {:#}", e);
     }
     log::info!("Bot stopped");
@@ -76,7 +102,11 @@ fn run(config: Config, stop: Arc<AtomicBool>) {
 // Core loop
 // ---------------------------------------------------------------------------
 
-fn run_inner(config: &Config, stop: &AtomicBool) -> anyhow::Result<()> {
+fn run_inner(
+    config: &Config,
+    stop: &AtomicBool,
+    lure_schedule: &LureSchedule,
+) -> anyhow::Result<()> {
     log::info!(
         "Cast key: {:?}, Interact key: {:?}",
         config.cast_key,
@@ -107,6 +137,7 @@ fn run_inner(config: &Config, stop: &AtomicBool) -> anyhow::Result<()> {
     }
 
     while !stop.load(Ordering::Relaxed) {
+        apply_lure_if_due(&mut keyboard, config, lure_schedule)?;
         // === CAST ==========================================================
         log::info!("Casting...");
         keyboard.tap(config.cast_key)?;
@@ -174,6 +205,29 @@ fn run_inner(config: &Config, stop: &AtomicBool) -> anyhow::Result<()> {
 // Helpers
 // ---------------------------------------------------------------------------
 
+/// Apply the lure when it has never been used or its configured duration has
+/// elapsed. The fishing loop continues while the lure is active.
+fn apply_lure_if_due(
+    keyboard: &mut VirtualKeyboard,
+    config: &Config,
+    lure_schedule: &LureSchedule,
+) -> anyhow::Result<()> {
+    if !lure_schedule.is_due_at(Instant::now(), config.lure_duration) {
+        return Ok(());
+    }
+
+    log::info!("Applying lure...");
+    keyboard.tap(config.lure_key)?;
+    keyboard.tap(config.fishing_rod_key)?;
+    lure_schedule.record_applied_at(Instant::now());
+    log::info!(
+        "Lure applied; it will be refreshed after {:.0}s.",
+        config.lure_duration.as_secs_f64()
+    );
+
+    Ok(())
+}
+
 /// Return a random [`Duration`] uniformly sampled between `min` and `max`.
 ///
 /// Keeping the random sampling here (rather than on [`Config`]) means
@@ -228,5 +282,29 @@ fn wait_for_splash_interruptible(
             Ok(db) => return Some(db),
             Err(_) => continue, // timed-out on this poll — try again
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::LureSchedule;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn lure_timer_persists_between_sessions_and_expires_at_duration() {
+        let schedule = Arc::new(LureSchedule::default());
+        let applied_at = Instant::now();
+        let duration = Duration::from_secs(600);
+
+        assert!(schedule.is_due_at(applied_at, duration));
+        schedule.record_applied_at(applied_at);
+
+        let next_session_schedule = Arc::clone(&schedule);
+        assert!(
+            !next_session_schedule
+                .is_due_at(applied_at + duration - Duration::from_secs(1), duration)
+        );
+        assert!(next_session_schedule.is_due_at(applied_at + duration, duration));
     }
 }

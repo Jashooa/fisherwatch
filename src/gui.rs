@@ -1,10 +1,11 @@
-use crate::bot::BotHandle;
+use crate::bot::{BotHandle, LureSchedule};
 use crate::config::Config;
 use crate::config_editor::ConfigEditor;
 use crate::keys::{SELECTABLE_KEYS, key_label};
 use crossbeam_channel::Receiver;
 use eframe::egui;
 use std::collections::VecDeque;
+use std::sync::Arc;
 use std::time::Duration;
 
 /// Maximum number of log lines kept in the scrollback buffer.
@@ -42,6 +43,8 @@ pub(crate) struct FisherWatchApp {
 
     /// Editable config values shown in the Settings section.
     editor: ConfigEditor,
+    /// Lure application time shared across bot stop/start cycles.
+    lure_schedule: Arc<LureSchedule>,
 
     /// Handle to the bot thread, if it is currently running.
     bot_handle: Option<BotHandle>,
@@ -58,6 +61,7 @@ impl FisherWatchApp {
             log_rx,
             logs: VecDeque::with_capacity(MAX_LOG_ENTRIES),
             editor: ConfigEditor::from_config(&Config::default()),
+            lure_schedule: Arc::new(LureSchedule::default()),
             bot_handle: None,
             auto_scroll: true,
         }
@@ -98,7 +102,7 @@ impl FisherWatchApp {
     fn start_bot(&mut self) {
         log::info!("Starting bot...");
         let config = self.editor.to_config();
-        self.bot_handle = Some(BotHandle::spawn(config));
+        self.bot_handle = Some(BotHandle::spawn(config, Arc::clone(&self.lure_schedule)));
     }
 
     /// Signal the bot thread to stop.  The actual join happens in
@@ -142,6 +146,42 @@ impl FisherWatchApp {
                             );
                         }
                     });
+                ui.end_row();
+
+                // -- Lure key ------------------------------------------------
+                ui.label("Lure key:");
+                egui::ComboBox::from_id_salt("lure_key")
+                    .selected_text(key_label(SELECTABLE_KEYS[self.editor.lure_key_idx]))
+                    .show_ui(ui, |ui| {
+                        for (i, &key) in SELECTABLE_KEYS.iter().enumerate() {
+                            ui.selectable_value(&mut self.editor.lure_key_idx, i, key_label(key));
+                        }
+                    });
+                ui.end_row();
+
+                // -- Fishing rod key -----------------------------------------
+                ui.label("Fishing rod key:");
+                egui::ComboBox::from_id_salt("fishing_rod_key")
+                    .selected_text(key_label(SELECTABLE_KEYS[self.editor.fishing_rod_key_idx]))
+                    .show_ui(ui, |ui| {
+                        for (i, &key) in SELECTABLE_KEYS.iter().enumerate() {
+                            ui.selectable_value(
+                                &mut self.editor.fishing_rod_key_idx,
+                                i,
+                                key_label(key),
+                            );
+                        }
+                    });
+                ui.end_row();
+
+                // -- Lure duration -------------------------------------------
+                ui.label("Lure duration:");
+                ui.add(
+                    egui::DragValue::new(&mut self.editor.lure_duration_seconds)
+                        .speed(10)
+                        .range(1..=86_400)
+                        .suffix(" s"),
+                );
                 ui.end_row();
 
                 // -- dB threshold --------------------------------------------

@@ -21,6 +21,8 @@ impl VirtualKeyboard {
         // so no explicit deduplication is needed if cast_key == interact_key.
         keyset.insert(config.cast_key);
         keyset.insert(config.interact_key);
+        keyset.insert(config.lure_key);
+        keyset.insert(config.fishing_rod_key);
 
         let device = VirtualDevice::builder()?
             .name("fisherwatch-vkbd")

@@ -57,6 +57,8 @@ uinput virtual keyboard — no screen capture or pixel scanning required.
   system sounds cannot trigger false positives.
 - **Human-like timing** — key presses use a randomised hold duration and a
   configurable randomised reaction delay range.
+- **Lure refresh** — applies the lure at startup and refreshes it after the
+  configured duration without interrupting fishing.
 - **Interruptible** — Stop responds within ~500 ms even during a 25-second
   listen window.
 - **egui GUI** — live timestamped log viewer, collapsible settings panel,
@@ -172,6 +174,9 @@ next time you press Start.
 |---|---|---|
 | **Cast key** | `0` | Key bound to your fishing macro in WoW |
 | **Interact key** | `0` | Key bound to your interact / right-click macro |
+| **Lure key** | `0` | Key bound to your lure item |
+| **Fishing rod key** | `0` | Key used after the lure key to apply the lure |
+| **Lure duration** | `600 s` | Time between lure applications (10 minutes) |
 | **dB threshold** | `-22 dB` | RMS level above which a splash is detected. Lower = more sensitive |
 | **Cast delay** | `2000 ms` | Time to wait after casting before listening starts (lets the cast sound fade) |
 | **Listen timeout** | `25 000 ms` | How long to wait for a splash before recasting |
@@ -202,7 +207,11 @@ A good starting point is `-20 dB`. The threshold should sit comfortably
 
 Bind your fishing/cast key to, say, `1`. Bind the built-in Interact With Target key (default: not bound — set it in Key Bindings → Targeting → *Interact With Target*) to another key, say `2`. Set **Cast key** = `1` and **Interact key** = `2` in fisherwatch.
 
-Enable Auto Loot in WoW so caught fish are looted automatically.
+To refresh a lure, bind **Lure key** to the lure item and **Fishing rod key**
+to the action that applies it. fisherwatch presses these in that order when it
+starts and again after **Lure duration** has elapsed. The timer is retained
+when you stop and restart the bot while fisherwatch stays open; closing the
+application resets it.
 
 ### Alternative: Better Fishing addon
 
@@ -253,6 +262,8 @@ Main thread         GUI event loop (eframe)
 Bot thread          cast → listen → catch loop
                     interruptible sleeps (checks flag every 100 ms)
                     interruptible listen (polls in 500 ms chunks)
+                    Checks the lure timer at the start of each fishing cycle
+                    App-owned lure timer survives bot stop/start
                     drops AudioListener on exit
 
 PipeWire thread     Phase 1: registry watch — finds WoW node
