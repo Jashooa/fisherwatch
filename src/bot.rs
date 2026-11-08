@@ -7,6 +7,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+const LURE_CAST_DELAY: Duration = Duration::from_secs(5);
+
 // ---------------------------------------------------------------------------
 // BotHandle — public API for spawning / stopping the bot thread
 // ---------------------------------------------------------------------------
@@ -137,7 +139,9 @@ fn run_inner(
     }
 
     while !stop.load(Ordering::Relaxed) {
-        apply_lure_if_due(&mut keyboard, config, lure_schedule)?;
+        if !apply_lure_if_due(&mut keyboard, config, lure_schedule, stop)? {
+            break;
+        }
         // === CAST ==========================================================
         log::info!("Casting...");
         keyboard.tap(config.cast_key)?;
@@ -206,18 +210,26 @@ fn run_inner(
 // ---------------------------------------------------------------------------
 
 /// Apply the lure when it has never been used or its configured duration has
-/// elapsed. The fishing loop continues while the lure is active.
+/// elapsed. Wait five seconds between selecting the lure and using the rod.
 fn apply_lure_if_due(
     keyboard: &mut VirtualKeyboard,
     config: &Config,
     lure_schedule: &LureSchedule,
-) -> anyhow::Result<()> {
+    stop: &AtomicBool,
+) -> anyhow::Result<bool> {
     if !lure_schedule.is_due_at(Instant::now(), config.lure_duration) {
-        return Ok(());
+        return Ok(true);
     }
 
     log::info!("Applying lure...");
     keyboard.tap(config.lure_key)?;
+    log::info!(
+        "Waiting {:.0}s before using the fishing rod...",
+        LURE_CAST_DELAY.as_secs_f64()
+    );
+    if !interruptible_sleep(LURE_CAST_DELAY, stop) {
+        return Ok(false);
+    }
     keyboard.tap(config.fishing_rod_key)?;
     lure_schedule.record_applied_at(Instant::now());
     log::info!(
@@ -225,7 +237,7 @@ fn apply_lure_if_due(
         config.lure_duration.as_secs_f64()
     );
 
-    Ok(())
+    Ok(true)
 }
 
 /// Return a random [`Duration`] uniformly sampled between `min` and `max`.

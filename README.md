@@ -210,9 +210,10 @@ Bind your fishing/cast key to `1` and the built-in Interact With Target key to
 the fisherwatch defaults. Bind your lure item to `2` and the action that
 applies it using the fishing rod to `3`.
 
-fisherwatch presses the lure key then rod key at startup and again after
-**Lure duration** has elapsed. The timer is retained when you stop and restart
-the bot while fisherwatch stays open; closing the application resets it.
+fisherwatch presses the lure key, waits five seconds, then presses the rod key
+at startup and again after **Lure duration** has elapsed. The timer is retained
+when you stop and restart the bot while fisherwatch stays open; closing the
+application resets it.
 
 ### Alternative: Better Fishing addon
 
