@@ -577,7 +577,6 @@ mod tests {
         assert!((db - -3.0103).abs() < 0.001);
     }
 
-
     #[test]
     fn configured_minus_24_db_threshold_separates_sample_levels() {
         let above = samples_to_bytes(&[10.0_f32.powf(-23.0 / 20.0)]);
@@ -606,7 +605,12 @@ mod tests {
 
         let incomplete_stereo_frame = samples_to_bytes(&[0.5, 0.5, 0.5]);
 
-        let db = compute_rms_db(&incomplete_stereo_frame, 2, 0, incomplete_stereo_frame.len());
+        let db = compute_rms_db(
+            &incomplete_stereo_frame,
+            2,
+            0,
+            incomplete_stereo_frame.len(),
+        );
         assert!((db - -6.0206).abs() < 0.001);
     }
 }

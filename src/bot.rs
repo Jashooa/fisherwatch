@@ -331,11 +331,11 @@ fn wait_for_splash_interruptible(
 
 #[cfg(test)]
 mod tests {
-    use super::{apply_lure_if_due_with, LURE_CAST_DELAY, LureSchedule};
+    use super::{LURE_CAST_DELAY, LureSchedule, apply_lure_if_due_with};
     use crate::config::Config;
     use std::cell::Cell;
-    use std::sync::atomic::AtomicBool;
     use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
     use std::time::{Duration, Instant};
 
     #[test]
@@ -434,8 +434,9 @@ mod tests {
                         completion + config.lure_duration - Duration::from_nanos(1),
                         config.lure_duration
                     ));
-                    assert!(schedule
-                        .is_due_at(completion + config.lure_duration, config.lure_duration));
+                    assert!(
+                        schedule.is_due_at(completion + config.lure_duration, config.lure_duration)
+                    );
                     clock.set(clock.get() + duration / 2);
                     false
                 }
