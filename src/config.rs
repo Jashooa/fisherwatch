@@ -8,12 +8,16 @@ pub(crate) struct Config {
     pub(crate) cast_key: KeyCode,
     /// The key to press to interact with the bobber (default: H).
     pub(crate) interact_key: KeyCode,
+    /// Whether lure refreshes are enabled (default: true).
+    pub(crate) lure_enabled: bool,
     /// The key bound to the lure item (default: 2).
     pub(crate) lure_key: KeyCode,
     /// The key bound to the fishing rod (default: 3).
     pub(crate) fishing_rod_key: KeyCode,
     /// Time between lure applications.
     pub(crate) lure_duration: Duration,
+    /// Delay after the lure cast completes, before normal fishing resumes.
+    pub(crate) post_lure_delay: Duration,
     /// RMS amplitude threshold in dB (default: -24).
     pub(crate) db_threshold: f32,
     /// How long to wait after casting before listening (lets the cast animation/sound finish).
@@ -41,9 +45,11 @@ impl Default for Config {
         Self {
             cast_key: KeyCode::KEY_1,
             interact_key: KeyCode::KEY_H,
+            lure_enabled: true,
             lure_key: KeyCode::KEY_2,
             fishing_rod_key: KeyCode::KEY_3,
             lure_duration: Duration::from_secs(600),
+            post_lure_delay: Duration::from_secs(1),
             db_threshold: -24.0,
             cast_delay: Duration::from_millis(2000),
             listen_timeout: Duration::from_secs(25),
@@ -73,5 +79,7 @@ mod tests {
         assert_eq!(config.fishing_rod_key, KeyCode::KEY_3);
         assert_eq!(config.db_threshold, -24.0);
         assert_eq!(config.lure_duration, Duration::from_secs(600));
+        assert!(config.lure_enabled);
+        assert_eq!(config.post_lure_delay, Duration::from_secs(1));
     }
 }

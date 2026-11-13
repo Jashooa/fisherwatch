@@ -147,6 +147,11 @@ impl FisherWatchApp {
                         }
                     });
                 ui.end_row();
+                // -- Lure refresh -------------------------------------------
+                ui.label("Lure refresh:");
+                ui.checkbox(&mut self.editor.lure_enabled, "Enabled");
+                ui.end_row();
+
 
                 // -- Lure key ------------------------------------------------
                 ui.label("Lure key:");
@@ -180,6 +185,16 @@ impl FisherWatchApp {
                     egui::DragValue::new(&mut self.editor.lure_duration_seconds)
                         .speed(10)
                         .range(1..=86_400)
+                        .suffix(" s"),
+                );
+                ui.end_row();
+
+                // -- Delay after lure cast ----------------------------------
+                ui.label("Post-lure delay:");
+                ui.add(
+                    egui::DragValue::new(&mut self.editor.post_lure_delay_seconds)
+                        .speed(1)
+                        .range(0..=60)
                         .suffix(" s"),
                 );
                 ui.end_row();
@@ -376,5 +391,32 @@ impl eframe::App for FisherWatchApp {
         // Ask egui to repaint every 100 ms so fresh log entries appear
         // promptly even when the user isn't interacting with the window.
         ctx.request_repaint_after(Duration::from_millis(100));
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::FisherWatchApp;
+
+    #[test]
+    fn headless_settings_draw_shows_lure_controls() {
+        let (_, log_rx) = crossbeam_channel::unbounded();
+        let mut app = FisherWatchApp::new(log_rx);
+        let output = egui::Context::default().run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| app.draw_settings(ui));
+        });
+
+        let text = output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::epaint::Shape::Text(shape) => Some(shape.galley.job.text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("");
+
+        assert!(text.contains("Lure refresh:"));
+        assert!(text.contains("Enabled"));
+        assert!(text.contains("Post-lure delay:"));
     }
 }

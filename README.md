@@ -39,9 +39,10 @@ uinput virtual keyboard — no screen capture or pixel scanning required.
    normally while fisherwatch receives a copy of the raw F32LE samples.
 
 3. **Splash detection** — the process callback runs on PipeWire's real-time
-   thread. It mono-mixes each buffer, computes the RMS amplitude, converts it
-   to dB, and sends a `SplashDetected` event over a lock-free crossbeam channel
-   when the level exceeds the threshold. A cooldown prevents double-triggers.
+   thread. It computes RMS from the average per-channel signal power and reports
+   the level in dBFS, avoiding phase cancellation between stereo channels. A
+   `SplashDetected` event is sent over a lock-free crossbeam channel when the
+   level exceeds the threshold; a cooldown prevents double-triggers.
 
 4. **Key press** — the bot thread receives the event, waits a randomised
    human-like reaction delay, then taps the configured interact key via a
@@ -174,10 +175,12 @@ next time you press Start.
 |---|---|---|
 | **Cast key** | `1` | Key bound to your fishing macro in WoW |
 | **Interact key** | `H` | Key bound to your interact / right-click macro |
+| **Lure refresh** | Enabled | Whether to apply a lure automatically |
 | **Lure key** | `2` | Key bound to your lure item |
 | **Fishing rod key** | `3` | Key used after the lure key to apply the lure |
 | **Lure duration** | `600 s` | Time between lure applications (10 minutes) |
-| **dB threshold** | `-24 dB` | RMS level above which a splash is detected. Lower = more sensitive |
+| **Post-lure delay** | `1 s` | Additional wait after the lure cast finishes and before normal fishing resumes |
+| **dB threshold** | `-24 dB` | RMS level in dBFS above which a splash is detected. Lower = more sensitive |
 | **Cast delay** | `2000 ms` | Time to wait after casting before listening starts (lets the cast sound fade) |
 | **Listen timeout** | `25 000 ms` | How long to wait for a splash before recasting |
 | **React delay** | `250 – 850 ms` | Random delay between detecting the splash and pressing the interact key |
@@ -189,6 +192,10 @@ next time you press Start.
 
 The threshold is the most important setting and needs to match your in-game
 audio levels.
+
+fisherwatch calculates RMS from per-channel power, so out-of-phase stereo
+channels do not cancel each other as they could in a mono mix. Tune the
+threshold against the logged dBFS values as usual.
 
 1. Set **all other in-game sounds to 0** (Music, Ambience, Sound Effects)
    except **Sound Effects** — or at minimum make sure the splash is the
@@ -207,13 +214,15 @@ A good starting point is `-24 dB`. The threshold should sit comfortably
 
 Bind your fishing/cast key to `1` and the built-in Interact With Target key to
 `H` (set it in Key Bindings → Targeting → *Interact With Target*). These are
-the fisherwatch defaults. Bind your lure item to `2` and the action that
-applies it using the fishing rod to `3`.
+the fisherwatch defaults. When **Lure refresh** is enabled, bind your lure item
+to `2` and the action that applies it using the fishing rod to `3`.
 
-fisherwatch presses the lure key, then the rod key, and waits five seconds
-for the lure cast to complete. It does this at startup and after **Lure
-duration** has elapsed. The timer is retained when you stop and restart the
-bot while fisherwatch stays open; closing the application resets it.
+fisherwatch presses the lure key, then the rod key, waits five seconds for the
+lure cast to complete, and then waits the configured **Post-lure delay** before
+starting normal fishing. It does this at startup and after **Lure duration** has
+elapsed. The timer is retained when you stop and restart the bot while
+fisherwatch stays open; closing the application resets it. Disable **Lure
+refresh** to skip all automatic lure keys and waits while retaining the timer.
 
 ### Alternative: Better Fishing addon
 

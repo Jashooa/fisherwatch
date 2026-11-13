@@ -209,34 +209,65 @@ fn run_inner(
 // Helpers
 // ---------------------------------------------------------------------------
 
-/// Apply the lure when it has never been used or its configured duration has
-/// elapsed. Use the lure on the rod, then wait five seconds for the cast.
+/// Apply the lure when enabled and either never used or its configured duration
+/// has elapsed. The post-lure delay is separate from the five-second lure cast.
 fn apply_lure_if_due(
     keyboard: &mut VirtualKeyboard,
     config: &Config,
     lure_schedule: &LureSchedule,
     stop: &AtomicBool,
 ) -> anyhow::Result<bool> {
-    if !lure_schedule.is_due_at(Instant::now(), config.lure_duration) {
+    apply_lure_if_due_with(
+        config,
+        lure_schedule,
+        stop,
+        |key| keyboard.tap(key),
+        interruptible_sleep,
+        Instant::now,
+    )
+}
+
+fn apply_lure_if_due_with(
+    config: &Config,
+    lure_schedule: &LureSchedule,
+    stop: &AtomicBool,
+    mut tap_key: impl FnMut(evdev::KeyCode) -> anyhow::Result<()>,
+    mut sleep: impl FnMut(Duration, &AtomicBool) -> bool,
+    mut now: impl FnMut() -> Instant,
+) -> anyhow::Result<bool> {
+    if !config.lure_enabled || !lure_schedule.is_due_at(now(), config.lure_duration) {
         return Ok(true);
     }
 
     log::info!("Applying lure...");
-    keyboard.tap(config.lure_key)?;
-    keyboard.tap(config.fishing_rod_key)?;
-    let completion_time = Instant::now() + LURE_CAST_DELAY;
+    tap_key(config.lure_key)?;
+    tap_key(config.fishing_rod_key)?;
+
+    // Start the refresh timer at the expected end of the lure cast, excluding
+    // the configurable pause before the normal fishing cast.
+    let completion_time = now() + LURE_CAST_DELAY;
     lure_schedule.record_completion_at(completion_time);
     log::info!(
         "Waiting {:.0}s for the lure cast to complete...",
         LURE_CAST_DELAY.as_secs_f64()
     );
-    if !interruptible_sleep(LURE_CAST_DELAY, stop) {
+    if !sleep(LURE_CAST_DELAY, stop) {
         return Ok(false);
     }
+
     log::info!(
         "Lure applied; it will be refreshed after {:.0}s.",
         config.lure_duration.as_secs_f64()
     );
+    if !config.post_lure_delay.is_zero() {
+        log::info!(
+            "Waiting {:.0}s before normal fishing resumes...",
+            config.post_lure_delay.as_secs_f64()
+        );
+        if !sleep(config.post_lure_delay, stop) {
+            return Ok(false);
+        }
+    }
 
     Ok(true)
 }
@@ -300,7 +331,10 @@ fn wait_for_splash_interruptible(
 
 #[cfg(test)]
 mod tests {
-    use super::{LURE_CAST_DELAY, LureSchedule};
+    use super::{apply_lure_if_due_with, LURE_CAST_DELAY, LureSchedule};
+    use crate::config::Config;
+    use std::cell::Cell;
+    use std::sync::atomic::AtomicBool;
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
@@ -323,5 +357,99 @@ mod tests {
                 .is_due_at(applied_at + duration - Duration::from_secs(1), duration)
         );
         assert!(next_session_schedule.is_due_at(applied_at + duration, duration));
+    }
+    #[test]
+    fn disabled_lure_skips_keys_and_waits_without_resetting_timer() {
+        let schedule = LureSchedule::default();
+        let retained_completion = Instant::now() - Duration::from_secs(60);
+        schedule.record_completion_at(retained_completion);
+        let config = Config {
+            lure_enabled: false,
+            lure_duration: Duration::from_secs(1),
+            ..Config::default()
+        };
+        let stop = AtomicBool::new(false);
+        let mut pressed = Vec::new();
+        let mut waits = Vec::new();
+
+        assert!(schedule.is_due_at(Instant::now(), config.lure_duration));
+        let continue_fishing = apply_lure_if_due_with(
+            &config,
+            &schedule,
+            &stop,
+            |key| {
+                pressed.push(key);
+                Ok(())
+            },
+            |duration, _| {
+                waits.push(duration);
+                true
+            },
+            Instant::now,
+        )
+        .unwrap();
+
+        assert!(continue_fishing);
+        assert!(pressed.is_empty());
+        assert!(waits.is_empty());
+        assert_eq!(
+            *schedule.last_applied.lock().unwrap(),
+            Some(retained_completion)
+        );
+        assert!(schedule.is_due_at(Instant::now(), config.lure_duration));
+    }
+
+    #[test]
+    fn lure_cast_and_post_lure_delays_are_separate_and_interruptible() {
+        let schedule = LureSchedule::default();
+        let started_at = Instant::now();
+        let clock = Cell::new(started_at);
+        let config = Config {
+            lure_duration: Duration::from_secs(30),
+            post_lure_delay: Duration::from_secs(12),
+            ..Config::default()
+        };
+        let stop = AtomicBool::new(false);
+        let mut pressed = Vec::new();
+        let mut waits = Vec::new();
+
+        let continue_fishing = apply_lure_if_due_with(
+            &config,
+            &schedule,
+            &stop,
+            |key| {
+                pressed.push(key);
+                Ok(())
+            },
+            |duration, _| {
+                waits.push(duration);
+                if duration == LURE_CAST_DELAY {
+                    clock.set(clock.get() + duration);
+                    true
+                } else {
+                    let completion = schedule.last_applied.lock().unwrap().unwrap();
+                    assert_eq!(completion, started_at + LURE_CAST_DELAY);
+                    assert_eq!(clock.get(), completion);
+                    assert!(!schedule.is_due_at(
+                        completion + config.lure_duration - Duration::from_nanos(1),
+                        config.lure_duration
+                    ));
+                    assert!(schedule
+                        .is_due_at(completion + config.lure_duration, config.lure_duration));
+                    clock.set(clock.get() + duration / 2);
+                    false
+                }
+            },
+            || clock.get(),
+        )
+        .unwrap();
+
+        assert!(!continue_fishing);
+        assert_eq!(pressed, vec![config.lure_key, config.fishing_rod_key]);
+        assert_eq!(waits, vec![LURE_CAST_DELAY, config.post_lure_delay]);
+        assert_eq!(
+            clock.get(),
+            started_at + LURE_CAST_DELAY + config.post_lure_delay / 2
+        );
     }
 }
