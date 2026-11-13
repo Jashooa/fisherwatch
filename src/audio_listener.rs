@@ -59,8 +59,8 @@ struct StreamData {
     db_threshold: f32,
     /// Minimum time between successive detections (prevents double-triggers).
     cooldown: Duration,
-    /// Timestamp of the last detection we sent.
-    last_trigger: Instant,
+    /// Timestamp of the last detection; `None` until the first eligible one.
+    last_trigger: Option<Instant>,
 }
 
 // ---------------------------------------------------------------------------
@@ -355,7 +355,7 @@ fn run_capture_stream(
         db_threshold,
         cooldown,
         // Allow the very first detection to fire immediately.
-        last_trigger: Instant::now() - cooldown,
+        last_trigger: None,
     };
 
     let _stream_listener = stream
@@ -405,27 +405,31 @@ fn run_capture_stream(
 
             let data = &mut datas[0];
             let n_channels = user_data.format.channels() as usize;
-            // Number of individual f32 sample values in this buffer.
-            let n_samples = data.chunk().size() as usize / mem::size_of::<f32>();
-
-            if n_channels == 0 || n_samples == 0 {
+            if n_channels == 0 {
                 return;
             }
+
+            let chunk = data.chunk();
+            let offset = chunk.offset() as usize;
+            let size = chunk.size() as usize;
 
             let Some(bytes) = data.data() else {
                 return;
             };
 
-            let db = compute_rms_db(bytes, n_channels, n_samples);
-
+            // The SPA chunk points at the valid bytes inside its mapped buffer.
+            let db = compute_rms_db(bytes, n_channels, offset, size);
             // Threshold + cooldown check.
             //
             // Because the `process` callback gives us `&mut StreamData` we
             // can update `last_trigger` directly — no Mutex needed.
             if db >= user_data.db_threshold {
                 let now = Instant::now();
-                if now.duration_since(user_data.last_trigger) >= user_data.cooldown {
-                    user_data.last_trigger = now;
+                let cooldown_elapsed = user_data
+                    .last_trigger
+                    .map_or(true, |last| now.duration_since(last) >= user_data.cooldown);
+                if cooldown_elapsed {
+                    user_data.last_trigger = Some(now);
                     // Non-blocking send.  If the channel is full we silently
                     // drop — the fishing loop will catch the next one.
                     let _ = user_data.tx.try_send(AudioEvent::SplashDetected(db));
@@ -493,55 +497,116 @@ fn run_capture_stream(
 // Signal processing
 // ---------------------------------------------------------------------------
 
-/// Interpret `bytes` as a tightly-packed F32LE interleaved audio buffer,
-/// mono-mix across `n_channels`, compute the RMS amplitude over all frames,
-/// and return the result in decibels.
+/// Interpret the selected byte range as tightly-packed F32LE interleaved
+/// audio, compute RMS power across every channel, and return decibels relative
+/// to full scale (dBFS).
 ///
-/// This function is pure signal-processing math — it has no dependency on
-/// PipeWire types and can be tested independently of a live audio stream.
-///
-/// * `bytes`      — raw sample data (`n_samples * 4` bytes, little-endian f32)
-/// * `n_channels` — number of interleaved channels (must be > 0)
-/// * `n_samples`  — total number of f32 samples (frames × channels, must be > 0)
-///
-/// Returns `-∞` for a silent buffer (all zeros).
-fn compute_rms_db(bytes: &[u8], n_channels: usize, n_samples: usize) -> f32 {
-    let n_frames = n_samples / n_channels;
-    let mut sum_sq: f64 = 0.0;
-
-    for frame_idx in 0..n_frames {
-        let mut mono: f32 = 0.0;
-
-        for ch in 0..n_channels {
-            let sample_idx = frame_idx * n_channels + ch;
-            let byte_off = sample_idx * mem::size_of::<f32>();
-            let end = byte_off + mem::size_of::<f32>();
-
-            // Bounds are checked by `n_samples` which was derived from
-            // `chunk().size()` in the PipeWire process callback.
-            if end > bytes.len() {
-                break;
-            }
-
-            let sample = f32::from_le_bytes(
-                bytes[byte_off..end]
-                    .try_into()
-                    .expect("slice length mismatch"),
-            );
-            mono += sample;
-        }
-
-        mono /= n_channels as f32;
-        sum_sq += (mono as f64) * (mono as f64);
+/// Averaging channel powers rather than mixing channel amplitudes preserves
+/// stereo signals that are out of phase. Invalid ranges, silence, and buffers
+/// without a complete frame return `-∞`.
+fn compute_rms_db(bytes: &[u8], n_channels: usize, offset: usize, size: usize) -> f32 {
+    if n_channels == 0 {
+        return -f32::INFINITY;
     }
 
-    let rms = (sum_sq / n_frames as f64).sqrt() as f32;
+    let Some(end) = offset.checked_add(size) else {
+        return -f32::INFINITY;
+    };
+    let Some(chunk) = bytes.get(offset..end) else {
+        return -f32::INFINITY;
+    };
 
-    // Convert linear RMS amplitude to decibels.
-    // Silence (rms == 0) maps to -∞, which will never exceed the threshold.
+    let n_samples = chunk.len() / mem::size_of::<f32>();
+    let n_frames = n_samples / n_channels;
+    if n_frames == 0 {
+        return -f32::INFINITY;
+    }
+
+    let n_complete_samples = n_frames * n_channels;
+    let mut sum_sq: f64 = 0.0;
+    for sample_idx in 0..n_complete_samples {
+        let byte_off = sample_idx * mem::size_of::<f32>();
+        let sample = f32::from_le_bytes(
+            chunk[byte_off..byte_off + mem::size_of::<f32>()]
+                .try_into()
+                .expect("slice length mismatch"),
+        );
+        sum_sq += (sample as f64) * (sample as f64);
+    }
+
+    let rms = (sum_sq / n_complete_samples as f64).sqrt() as f32;
     if rms > 0.0 {
         20.0 * rms.log10()
     } else {
         -f32::INFINITY
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::compute_rms_db;
+
+    fn samples_to_bytes(samples: &[f32]) -> Vec<u8> {
+        samples
+            .iter()
+            .flat_map(|sample| sample.to_le_bytes())
+            .collect()
+    }
+
+    #[test]
+    fn rms_db_is_relative_to_full_scale() {
+        let bytes = samples_to_bytes(&[0.5, 0.5, 0.5, 0.5]);
+        let db = compute_rms_db(&bytes, 1, 0, bytes.len());
+
+        assert!((db - -6.0206).abs() < 0.001);
+    }
+
+    #[test]
+    fn stereo_power_does_not_cancel_out_of_phase_channels() {
+        let bytes = samples_to_bytes(&[0.5, -0.5, 0.5, -0.5]);
+        let db = compute_rms_db(&bytes, 2, 0, bytes.len());
+
+        assert!((db - -6.0206).abs() < 0.001);
+    }
+
+    #[test]
+    fn stereo_rms_averages_channel_power() {
+        let bytes = samples_to_bytes(&[1.0, 0.0]);
+        let db = compute_rms_db(&bytes, 2, 0, bytes.len());
+
+        assert!((db - -3.0103).abs() < 0.001);
+    }
+
+
+    #[test]
+    fn configured_minus_24_db_threshold_separates_sample_levels() {
+        let above = samples_to_bytes(&[10.0_f32.powf(-23.0 / 20.0)]);
+        let below = samples_to_bytes(&[10.0_f32.powf(-25.0 / 20.0)]);
+
+        assert!(compute_rms_db(&above, 1, 0, above.len()) >= -24.0);
+        assert!(compute_rms_db(&below, 1, 0, below.len()) < -24.0);
+    }
+
+    #[test]
+    fn buffer_range_honors_chunk_offset_and_size() {
+        let bytes = samples_to_bytes(&[1.0, 0.25, 0.25, 1.0]);
+        let db = compute_rms_db(&bytes, 1, 4, 8);
+
+        assert!((db - -12.0412).abs() < 0.001);
+        assert_eq!(compute_rms_db(&bytes, 1, 12, 8), -f32::INFINITY);
+    }
+
+    #[test]
+    fn silent_or_incomplete_frames_do_not_trigger() {
+        let silence = samples_to_bytes(&[0.0, 0.0]);
+        assert_eq!(
+            compute_rms_db(&silence, 1, 0, silence.len()),
+            -f32::INFINITY
+        );
+
+        let incomplete_stereo_frame = samples_to_bytes(&[0.5, 0.5, 0.5]);
+
+        let db = compute_rms_db(&incomplete_stereo_frame, 2, 0, incomplete_stereo_frame.len());
+        assert!((db - -6.0206).abs() < 0.001);
     }
 }
