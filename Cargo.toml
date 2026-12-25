@@ -2,6 +2,7 @@
 name = "fisherwatch"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.85"
 
 [dependencies]
 anyhow = "1.0.101"
@@ -10,5 +11,9 @@ crossbeam-channel = "0.5.15"
 eframe = "0.31"
 evdev = "0.13.2"
 log = "0.4"
+# TARGET_OBJECT needs this API. v0_3_65 also enables a codec missing from 0.3.65 headers.
 pipewire = { version = "0.9", features = ["v0_3_44"] }
 rand = "0.9"
+
+[build-dependencies]
+pkg-config = "0.3"

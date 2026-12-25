@@ -35,16 +35,17 @@ than continuing to send keys. Check the log, restore playback and press **Start*
 
 | Requirement | Notes |
 |---|---|
-| Linux | Tested on Arch / Fedora / Ubuntu 22.04+ |
-| PipeWire ≥ 0.3.44 | Must be the active audio server (`pactl info \| grep PipeWire`) |
+| Linux | Desktop session with `/dev/uinput` access |
+| PipeWire ≥ 0.3.65 | Must be the active audio server. The Rust bindings also require development headers from 0.3.65 or newer. |
 | WirePlumber | The default PipeWire session manager on most distros |
 | Rust ≥ 1.85 | Rust 2024 edition; use a current stable toolchain |
-| `libpipewire-0.3-dev` | Needed at **build** time only |
+| Build tools | C compiler, libclang, pkg-config and PipeWire development headers |
 
-Check your PipeWire version:
+Check the runtime and development versions:
 
 ```bash
 pw-cli --version
+pkg-config --modversion libpipewire-0.3
 ```
 
 ### Build dependencies
@@ -52,19 +53,19 @@ pw-cli --version
 **Arch Linux**
 
 ```bash
-sudo pacman -S pipewire pipewire-jack wireplumber base-devel
+sudo pacman -S pipewire wireplumber base-devel clang
 ```
 
 **Fedora**
 
 ```bash
-sudo dnf install pipewire-devel wireplumber
+sudo dnf install pipewire-devel wireplumber gcc clang-libs pkgconf-pkg-config
 ```
 
 **Ubuntu / Debian**
 
 ```bash
-sudo apt install libpipewire-0.3-dev wireplumber
+sudo apt install libpipewire-0.3-dev wireplumber build-essential libclang-dev pkg-config
 ```
 
 ### Runtime permissions — uinput
