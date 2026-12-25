@@ -2,6 +2,8 @@ mod activity;
 mod autosave;
 mod bindings;
 mod editor;
+#[cfg(test)]
+mod gestures;
 mod header;
 mod icons;
 mod meter;
@@ -19,7 +21,7 @@ use crate::settings::{Settings, SettingsStore};
 use activity::Activity;
 use autosave::Autosave;
 use editor::Editor;
-use header::Window;
+use header::{SessionAction, Window};
 use meter::Meter;
 
 pub(crate) use header::viewport;
@@ -121,7 +123,7 @@ impl eframe::App for FisherWatchApp {
         self.editor.capture(ctx, &mut self.settings, &session);
         let can_start = self.settings.config.validate().is_ok()
             && session.keyboard != KeyboardStatus::Unavailable;
-        let toggle = self
+        let requested = self
             .window
             .show(ctx, &mut self.settings, &session, can_start);
         let margin = if self.settings.compact {
@@ -139,17 +141,14 @@ impl eframe::App for FisherWatchApp {
                 }
             })
             .inner;
-        if toggle {
-            if session.status == Status::Stopped {
-                self.start(Mode::Fishing);
-            } else {
-                self.bot.stop();
-            }
-        } else if monitor {
-            self.start(Mode::Monitor);
+        match requested {
+            Some(SessionAction::Stop) => self.bot.stop(),
+            Some(SessionAction::StartFishing) => self.start(Mode::Fishing),
+            None if monitor => self.start(Mode::Monitor),
+            None => {}
         }
         self.autosave.update(ctx, &self.settings);
-        let idle = !toggle && !monitor && session.status == Status::Stopped;
+        let idle = requested.is_none() && !monitor && session.status == Status::Stopped;
         ctx.request_repaint_after(if idle { IDLE_REFRESH } else { LIVE_REFRESH });
     }
 

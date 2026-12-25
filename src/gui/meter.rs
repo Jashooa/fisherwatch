@@ -52,7 +52,10 @@ impl Meter {
             if idle {
                 let button = egui::Button::new(RichText::new("Monitor audio").color(BLUE));
                 monitor = ui
-                    .add_enabled(config.validate().is_ok(), button)
+                    .push_id("monitor", |ui| {
+                        ui.add_enabled(config.validate().is_ok(), button)
+                    })
+                    .inner
                     .on_hover_text("Check the game audio without sending any keys")
                     .clicked();
             } else if let Some(peak) = self.peak {
@@ -103,7 +106,13 @@ fn threshold_at(fraction: f32) -> f32 {
     (db / DB_STEP).round() * DB_STEP
 }
 
-fn scale(ui: &mut Ui, db: Option<f32>, threshold: &mut f32, editable: bool, compact: bool) {
+pub(super) fn scale(
+    ui: &mut Ui,
+    db: Option<f32>,
+    threshold: &mut f32,
+    editable: bool,
+    compact: bool,
+) {
     let sense = if editable {
         Sense::click_and_drag()
     } else {
@@ -116,10 +125,10 @@ fn scale(ui: &mut Ui, db: Option<f32>, threshold: &mut f32, editable: bool, comp
         vec2(area.width(), if compact { 7.0 } else { 13.0 }),
     );
     if editable {
-        if let Some(pointer) = response
-            .interact_pointer_pos()
-            .filter(|_| response.clicked() || response.dragged())
-        {
+        if let Some(pointer) = response.interact_pointer_pos().filter(|_| {
+            let primary = egui::PointerButton::Primary;
+            response.clicked() || response.dragged_by(primary) || response.drag_stopped_by(primary)
+        }) {
             *threshold = threshold_at((pointer.x - track.left()) / track.width());
         }
         response

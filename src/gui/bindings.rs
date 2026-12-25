@@ -84,7 +84,9 @@ impl Bindings {
             self.cancel();
             return;
         }
-        let Some(code) = key_code(physical_key.unwrap_or(key)).filter(|_| modifiers.is_none())
+        let Some(code) = physical_key
+            .and_then(key_code)
+            .filter(|_| modifiers.is_none())
         else {
             self.rejected = true;
             return;
@@ -167,7 +169,7 @@ mod tests {
     }
 
     #[test]
-    fn physical_key_is_used_and_repeat_does_not_rebind() {
+    fn only_the_first_physical_key_changes_a_binding() {
         let mut bindings = Bindings {
             armed: Some(Action::Interact),
             ..Bindings::default()
@@ -188,6 +190,13 @@ mod tests {
         let mut config = Config::default();
         let original = config.clone();
         for event in [
+            Event::Key {
+                key: Key::Backslash,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            },
             press(Key::F8, Key::F8, egui::Modifiers::CTRL),
             press(Key::Space, Key::Space, egui::Modifiers::NONE),
         ] {
