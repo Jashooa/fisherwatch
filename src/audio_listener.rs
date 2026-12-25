@@ -64,6 +64,30 @@ struct Events {
 }
 
 impl Events {
+    fn new(config: &Config, meter: Arc<Meter>) -> Self {
+        Self {
+            target: OnceCell::new(),
+            last_frame: Cell::new(None),
+            meter,
+            failure: Cell::new(None),
+            detector: RefCell::new(Detector::new(
+                config.db_threshold,
+                config.detection_cooldown,
+            )),
+        }
+    }
+
+    fn receive(&self, db: f32, now: Instant) {
+        // Dispatch checks the same deadline immediately after processing. Do
+        // not let a late frame reset that clock or reach the splash detector.
+        if stalled(self.last_frame.get(), now) {
+            return;
+        }
+        self.last_frame.set(Some(now));
+        self.meter.observe(db);
+        self.detector.borrow_mut().observe(db, now);
+    }
+
     fn fail(&self, error: anyhow::Error) {
         self.failure.set(Some(error));
     }
@@ -99,16 +123,7 @@ pub(crate) fn with_capture(
     session: impl FnOnce(&AudioListener<'_>) -> Result<()>,
 ) -> Result<()> {
     let event_loop = LoopRc::new(None).context("Cannot create PipeWire loop")?;
-    let events = Rc::new(Events {
-        target: OnceCell::new(),
-        last_frame: Cell::new(None),
-        meter,
-        failure: Cell::new(None),
-        detector: RefCell::new(Detector::new(
-            config.db_threshold,
-            config.detection_cooldown,
-        )),
-    });
+    let events = Rc::new(Events::new(config, meter));
     let dispatch = Dispatch::new(event_loop.clone(), Rc::clone(&events), stop);
     let context = pw::context::ContextRc::new(&event_loop, None)?;
     let core = context
@@ -270,6 +285,23 @@ mod tests {
         assert!(!stalled(Some(last), deadline - Duration::from_nanos(1)));
         assert!(stalled(Some(last), deadline));
         assert!(!stalled(Some(deadline), deadline));
+    }
+
+    #[test]
+    fn resumed_audio_cannot_hide_a_stall_or_trigger_a_catch() {
+        let events = Events::new(&Config::default(), Arc::default());
+        let first = Instant::now();
+        events.receive(-42.0, first);
+        let deadline = first + STALL_TIMEOUT;
+        events
+            .detector
+            .borrow_mut()
+            .start(deadline + Duration::from_secs(1));
+        events.receive(-8.0, deadline);
+        events.receive(-5.0, deadline + Duration::from_millis(10));
+        assert!(stalled(events.last_frame.get(), deadline));
+        assert!(events.detector.borrow().listening());
+        assert_eq!(events.meter.take(), Some(-42.0));
     }
 
     #[test]

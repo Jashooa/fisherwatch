@@ -140,10 +140,7 @@ fn process(stream: &Stream, capture: &mut Capture) {
         };
         db
     };
-    let now = Instant::now();
-    events.last_frame.set(Some(now));
-    events.meter.observe(db);
-    events.detector.borrow_mut().observe(db, now);
+    events.receive(db, Instant::now());
 }
 
 /// SPA specifies a modulo offset within the mapped buffer. Never measure
