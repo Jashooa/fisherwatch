@@ -16,11 +16,13 @@ struct Session {
     actions: Vec<Action>,
     stop_during: Option<Duration>,
     results: VecDeque<Result<ListenResult>>,
+    failed_key: Option<KeyCode>,
 }
 
 impl Actions for Session {
     fn tap(&mut self, key: KeyCode) -> Result<bool> {
         self.actions.push(Tap(key));
+        anyhow::ensure!(self.failed_key != Some(key), "key failed");
         Ok(true)
     }
 
@@ -41,12 +43,12 @@ fn stop_after_rod_preserves_refresh_deadline_and_never_casts_early() {
         post_lure_delay: Duration::from_secs(3),
         ..Config::default()
     };
-    let mut lure = LureTimer::default();
+    let lure = LureTimer::default();
     let mut game = Session {
         stop_during: Some(config.post_lure_delay),
         ..Session::default()
     };
-    run(&mut game, &config, &mut lure).unwrap();
+    run(&mut game, &config, &lure).unwrap();
     assert_eq!(
         game.actions,
         [
@@ -57,7 +59,7 @@ fn stop_after_rod_preserves_refresh_deadline_and_never_casts_early() {
             Wait(config.post_lure_delay),
         ]
     );
-    let completion = lure.completed_at.unwrap();
+    let completion = lure.completion().unwrap();
     let expiry = completion + config.lure_duration;
     assert!(!lure.due(expiry - Duration::from_nanos(1), config.lure_duration));
     assert!(lure.due(expiry, config.lure_duration));
@@ -66,7 +68,7 @@ fn stop_after_rod_preserves_refresh_deadline_and_never_casts_early() {
         results: [Ok(ListenResult::Stopped)].into(),
         ..Session::default()
     };
-    run(&mut restarted, &config, &mut lure).unwrap();
+    run(&mut restarted, &config, &lure).unwrap();
     assert_eq!(
         restarted.actions,
         [
@@ -85,7 +87,7 @@ fn interrupted_lure_cast_skips_post_delay_and_remembers_pending_completion() {
         stop_during: Some(LURE_CAST_TIME),
         ..Session::default()
     };
-    let mut lure = LureTimer::default();
+    let lure = LureTimer::default();
     let before = Instant::now();
     assert!(!lure.apply_if_due(&mut game, &config).unwrap());
     assert_eq!(
@@ -96,7 +98,7 @@ fn interrupted_lure_cast_skips_post_delay_and_remembers_pending_completion() {
             Wait(LURE_CAST_TIME)
         ]
     );
-    assert!(lure.completed_at.unwrap() >= before + LURE_CAST_TIME);
+    assert!(lure.completion().unwrap() >= before + LURE_CAST_TIME);
 }
 
 #[test]
@@ -109,13 +111,15 @@ fn disabled_lure_preserves_the_timer_and_fixed_delays_allow_a_catch() {
         recast_delay_max: Duration::ZERO,
         ..Config::default()
     };
-    let mut lure = LureTimer::default();
+    let lure = LureTimer::default();
+    let completion = Instant::now() - config.lure_duration;
+    *lure.completed_at.lock().unwrap() = Some(completion);
     let mut game = Session {
         results: [Ok(ListenResult::Splash(-21.0)), Ok(ListenResult::Stopped)].into(),
         ..Session::default()
     };
-    run(&mut game, &config, &mut lure).unwrap();
-    assert!(lure.completed_at.is_none());
+    run(&mut game, &config, &lure).unwrap();
+    assert_eq!(lure.completion(), Some(completion));
     assert_eq!(
         game.actions,
         [
@@ -134,6 +138,107 @@ fn disabled_lure_preserves_the_timer_and_fixed_delays_allow_a_catch() {
 }
 
 #[test]
+fn a_failed_rod_press_does_not_consume_the_lure_duration() {
+    let config = Config {
+        post_lure_delay: Duration::ZERO,
+        ..Config::default()
+    };
+    let lure = LureTimer::default();
+    let mut game = Session {
+        failed_key: Some(config.fishing_rod_key),
+        ..Session::default()
+    };
+    assert!(run(&mut game, &config, &lure).is_err());
+    assert_eq!(
+        game.actions,
+        [
+            Wait(STARTUP_DELAY),
+            Tap(config.lure_key),
+            Tap(config.fishing_rod_key)
+        ]
+    );
+    assert!(lure.completion().is_none());
+
+    let mut restarted = Session {
+        results: [Ok(ListenResult::Stopped)].into(),
+        ..Session::default()
+    };
+    run(&mut restarted, &config, &lure).unwrap();
+    assert_eq!(
+        restarted.actions,
+        [
+            Wait(STARTUP_DELAY),
+            Tap(config.lure_key),
+            Tap(config.fishing_rod_key),
+            Wait(LURE_CAST_TIME),
+            Tap(config.cast_key),
+            Wait(config.cast_delay),
+            Listen
+        ]
+    );
+}
+
+#[test]
+fn a_timeout_skips_interaction_and_recasts_only_after_the_delay() {
+    let delay = Duration::from_millis(1200);
+    let config = Config {
+        lure_enabled: false,
+        recast_delay_min: delay,
+        recast_delay_max: delay,
+        ..Config::default()
+    };
+    let mut game = Session {
+        results: [
+            Ok(ListenResult::Timeout { peak: -34.0 }),
+            Ok(ListenResult::Stopped),
+        ]
+        .into(),
+        ..Session::default()
+    };
+    run(&mut game, &config, &LureTimer::default()).unwrap();
+    assert_eq!(
+        game.actions,
+        [
+            Wait(STARTUP_DELAY),
+            Tap(config.cast_key),
+            Wait(config.cast_delay),
+            Listen,
+            Wait(delay),
+            Tap(config.cast_key),
+            Wait(config.cast_delay),
+            Listen
+        ]
+    );
+}
+
+#[test]
+fn stop_during_reaction_never_sends_interact() {
+    let reaction = Duration::from_millis(300);
+    let config = Config {
+        lure_enabled: false,
+        react_delay_min: reaction,
+        react_delay_max: reaction,
+        ..Config::default()
+    };
+    let mut game = Session {
+        stop_during: Some(reaction),
+        results: [Ok(ListenResult::Splash(-12.0))].into(),
+        ..Session::default()
+    };
+    run(&mut game, &config, &LureTimer::default()).unwrap();
+    assert_eq!(
+        game.actions,
+        [
+            Wait(STARTUP_DELAY),
+            Tap(config.cast_key),
+            Wait(config.cast_delay),
+            Listen,
+            Wait(reaction)
+        ]
+    );
+}
+
+#[test]
 fn disconnect_ends_session_instead_of_triggering_a_recast() {
     let config = Config {
         lure_enabled: false,
@@ -143,7 +248,7 @@ fn disconnect_ends_session_instead_of_triggering_a_recast() {
         results: [Err(anyhow::anyhow!("stream lost"))].into(),
         ..Session::default()
     };
-    let result = run(&mut game, &config, &mut LureTimer::default());
+    let result = run(&mut game, &config, &LureTimer::default());
     assert_eq!(result.unwrap_err().to_string(), "stream lost");
     assert_eq!(
         game.actions,

@@ -22,22 +22,17 @@ pub(crate) enum Status {
 }
 
 #[derive(Default)]
-struct Signals {
+struct SessionState {
     stop: AtomicBool,
     ready: AtomicBool,
+    lure: LureTimer,
 }
 
-struct Worker {
-    signals: Arc<Signals>,
-    handle: JoinHandle<LureTimer>,
-}
-
-/// There is only one writer of the lure timer. The worker returns it when
-/// joined, before the next session can start.
+/// A session must finish and join before another can use the same state.
 #[derive(Default)]
 pub(crate) struct Bot {
-    worker: Option<Worker>,
-    lure: LureTimer,
+    worker: Option<JoinHandle<()>>,
+    state: Arc<SessionState>,
 }
 
 impl Bot {
@@ -45,39 +40,36 @@ impl Bot {
         ensure!(self.worker.is_none(), "A fishing session is already active");
         config.validate().map_err(anyhow::Error::msg)?;
         let config = config.clone();
-        let mut lure = self.lure;
-        let signals = Arc::new(Signals::default());
-        let thread_signals = Arc::clone(&signals);
+        self.state.stop.store(false, Ordering::Relaxed);
+        self.state.ready.store(false, Ordering::Relaxed);
+        let state = Arc::clone(&self.state);
         let handle = thread::Builder::new()
             .name("bot".into())
             .spawn(move || {
-                if let Err(error) = run(&config, &thread_signals, &mut lure) {
+                if let Err(error) = run(&config, &state) {
                     log::error!("Bot error: {error:#}");
                 }
                 log::info!("Bot stopped");
-                lure
             })
             .context("Cannot start the fishing worker")?;
-        self.worker = Some(Worker { signals, handle });
+        self.worker = Some(handle);
         Ok(())
     }
 
     pub(crate) fn stop(&self) {
-        if let Some(worker) = &self.worker {
-            worker.signals.stop.store(true, Ordering::Relaxed);
-        }
+        self.state.stop.store(true, Ordering::Relaxed);
     }
 
     pub(crate) fn status(&mut self) -> Status {
         let Some(worker) = &self.worker else {
             return Status::Stopped;
         };
-        if worker.handle.is_finished() {
+        if worker.is_finished() {
             self.join();
             Status::Stopped
-        } else if worker.signals.stop.load(Ordering::Relaxed) {
+        } else if self.state.stop.load(Ordering::Relaxed) {
             Status::Stopping
-        } else if worker.signals.ready.load(Ordering::Relaxed) {
+        } else if self.state.ready.load(Ordering::Relaxed) {
             Status::Running
         } else {
             Status::WaitingForAudio
@@ -85,11 +77,11 @@ impl Bot {
     }
 
     fn join(&mut self) {
-        if let Some(worker) = self.worker.take() {
-            match worker.handle.join() {
-                Ok(lure) => self.lure = lure,
-                Err(_) => log::error!("Fishing worker panicked; see terminal output"),
-            }
+        let Some(worker) = self.worker.take() else {
+            return;
+        };
+        if worker.join().is_err() {
+            log::error!("Fishing worker panicked; see terminal output");
         }
     }
 }
@@ -101,17 +93,17 @@ impl Drop for Bot {
     }
 }
 
-fn run(config: &Config, signals: &Signals, lure: &mut LureTimer) -> Result<()> {
+fn run(config: &Config, state: &SessionState) -> Result<()> {
     log::info!(
         "Splash threshold: {:.1} dBFS, listen timeout: {:.1}s",
         config.db_threshold,
         config.listen_timeout.as_secs_f64()
     );
-    let keyboard = VirtualKeyboard::new(config)
-        .context("Cannot create the virtual keyboard; check /dev/uinput permissions")?;
-    audio_listener::with_capture(config, &signals.stop, |audio| {
-        signals.ready.store(true, Ordering::Relaxed);
-        fishing::run(&mut Game { keyboard, audio }, config, lure)
+    audio_listener::with_capture(config, &state.stop, |audio| {
+        let keyboard = VirtualKeyboard::new(config)
+            .context("Cannot create the virtual keyboard; check /dev/uinput permissions")?;
+        state.ready.store(true, Ordering::Relaxed);
+        fishing::run(&mut Game { keyboard, audio }, config, &state.lure)
     })
 }
 

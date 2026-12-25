@@ -1,3 +1,5 @@
+use std::io::{self, Write};
+
 use chrono::Local;
 use crossbeam_channel::Sender;
 
@@ -24,8 +26,8 @@ impl log::Log for ChannelLogger {
         let timestamp = Local::now().format("%H:%M:%S");
         let line = format!("[{}] {}", timestamp, record.args());
 
-        // Echo to stderr for terminal debugging.
-        eprintln!("{}", line);
+        // A closed terminal pipe must not take down the worker or its GUI.
+        let _ = writeln!(io::stderr().lock(), "{line}");
 
         // Best-effort send — if the channel is full or disconnected we just
         // drop the message rather than blocking or panicking.

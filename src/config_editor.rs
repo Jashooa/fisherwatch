@@ -15,21 +15,6 @@ pub(crate) fn show(ui: &mut Ui, config: &mut Config) {
             key_row(ui, "Cast key:", &mut config.cast_key);
             key_row(ui, "Interact key:", &mut config.interact_key);
 
-            ui.label("Lure refresh:");
-            ui.checkbox(&mut config.lure_enabled, "Enabled");
-            ui.end_row();
-            if config.lure_enabled {
-                key_row(ui, "Lure key:", &mut config.lure_key);
-                key_row(ui, "Fishing rod key:", &mut config.fishing_rod_key);
-                ui.label("Lure duration:");
-                seconds(ui, &mut config.lure_duration, 1..=86_400, 10);
-                ui.end_row();
-                ui.label("Post-lure delay:");
-                seconds(ui, &mut config.post_lure_delay, 0..=60, 1)
-                    .on_hover_text("Extra wait after the five-second lure cast.");
-                ui.end_row();
-            }
-
             ui.label("dB threshold:");
             ui.add(
                 egui::DragValue::new(&mut config.db_threshold)
@@ -64,6 +49,22 @@ pub(crate) fn show(ui: &mut Ui, config: &mut Config) {
             ui.end_row();
             ui.label("App name match:");
             ui.text_edit_singleline(&mut config.app_name_match);
+            ui.end_row();
+
+            ui.label("Lure refresh:");
+            ui.checkbox(&mut config.lure_enabled, "Enabled");
+            ui.end_row();
+            if !config.lure_enabled {
+                ui.disable();
+            }
+            key_row(ui, "Lure key:", &mut config.lure_key);
+            key_row(ui, "Fishing rod key:", &mut config.fishing_rod_key);
+            ui.label("Lure duration:");
+            seconds(ui, &mut config.lure_duration, 1..=86_400, 10);
+            ui.end_row();
+            ui.label("Post-lure delay:");
+            seconds(ui, &mut config.post_lure_delay, 0..=60, 1)
+                .on_hover_text("Extra wait after the five-second lure cast.");
             ui.end_row();
         });
 }

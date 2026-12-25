@@ -1,3 +1,4 @@
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
@@ -18,18 +19,22 @@ pub(super) trait Actions {
     fn listen(&mut self, timeout: Duration) -> Result<ListenResult>;
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Default)]
 pub(super) struct LureTimer {
-    completed_at: Option<Instant>,
+    completed_at: Mutex<Option<Instant>>,
 }
 
 impl LureTimer {
+    fn completion(&self) -> Option<Instant> {
+        *self.completed_at.lock().expect("lure timer poisoned")
+    }
+
     fn due(&self, now: Instant, duration: Duration) -> bool {
-        self.completed_at
+        self.completion()
             .is_none_or(|last| now.saturating_duration_since(last) >= duration)
     }
 
-    fn apply_if_due(&mut self, game: &mut impl Actions, config: &Config) -> Result<bool> {
+    fn apply_if_due(&self, game: &mut impl Actions, config: &Config) -> Result<bool> {
         if !config.lure_enabled || !self.due(Instant::now(), config.lure_duration) {
             return Ok(true);
         }
@@ -39,7 +44,8 @@ impl LureTimer {
         }
 
         // The game keeps casting if the user stops the bot during the wait.
-        self.completed_at = Some(Instant::now() + LURE_CAST_TIME);
+        let completion = Instant::now() + LURE_CAST_TIME;
+        *self.completed_at.lock().expect("lure timer poisoned") = Some(completion);
         if !game.wait(LURE_CAST_TIME)? {
             return Ok(false);
         }
@@ -55,7 +61,7 @@ impl LureTimer {
     }
 }
 
-pub(super) fn run(game: &mut impl Actions, config: &Config, lure: &mut LureTimer) -> Result<()> {
+pub(super) fn run(game: &mut impl Actions, config: &Config, lure: &LureTimer) -> Result<()> {
     log::info!(
         "Audio ready. Focus the game; fishing starts in {}s...",
         STARTUP_DELAY.as_secs()
