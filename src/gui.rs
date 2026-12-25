@@ -48,7 +48,7 @@ impl FisherWatchApp {
         theme::install(ctx);
         Self {
             bot: Bot::default(),
-            autosave: Autosave::new(store, &settings),
+            autosave: Autosave::new(store),
             settings,
             editor: Editor::default(),
             meter: Meter::default(),

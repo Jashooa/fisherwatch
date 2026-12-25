@@ -5,6 +5,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
+use rustix::fs::{FlockOperation, flock};
 use serde::{Deserialize, Serialize};
 
 use crate::config::Config;
@@ -45,6 +46,8 @@ fn settings_path(xdg: Option<PathBuf>, home: Option<PathBuf>) -> Result<PathBuf>
 #[derive(Debug)]
 pub(crate) struct SettingsStore {
     path: PathBuf,
+    saved: Settings,
+    existed: bool,
 }
 
 impl SettingsStore {
@@ -56,20 +59,51 @@ impl SettingsStore {
     }
 
     fn open_at(path: PathBuf) -> Result<(Self, Settings)> {
-        let settings = load(&path).with_context(|| format!("Cannot load {}", path.display()))?;
-        Ok((Self { path }, settings.unwrap_or_default()))
+        let loaded = load(&path).with_context(|| format!("Cannot load {}", path.display()))?;
+        let existed = loaded.is_some();
+        let saved = loaded.unwrap_or_default();
+        let settings = saved.clone();
+        Ok((
+            Self {
+                path,
+                saved,
+                existed,
+            },
+            settings,
+        ))
     }
 
-    pub(crate) fn save(&self, settings: &Settings) -> Result<()> {
+    pub(crate) fn is_saved(&self, settings: &Settings) -> bool {
+        self.saved == *settings
+    }
+
+    pub(crate) fn save(&mut self, settings: &Settings) -> Result<()> {
         self.write_atomic(settings)
-            .with_context(|| format!("Cannot save {}", self.path.display()))
+            .with_context(|| format!("Cannot save {}", self.path.display()))?;
+        self.saved.clone_from(settings);
+        self.existed = true;
+        Ok(())
     }
 
     fn write_atomic(&self, settings: &Settings) -> Result<()> {
         settings.config.validate().map_err(anyhow::Error::msg)?;
-        let contents = toml::to_string_pretty(settings)?;
         let dir = self.path.parent().context("Missing settings directory")?;
         fs::create_dir_all(dir)?;
+        // The settings inode is replaced on every save. Lock the directory,
+        // which stays stable even when two windows both do their first save.
+        let directory = fs::File::open(dir)?;
+        flock(&directory, FlockOperation::NonBlockingLockExclusive)
+            .context("Another dashboard is saving settings. Retry when it finishes.")?;
+        let current = load(&self.path)?;
+        if current.as_ref() == Some(settings) {
+            return Ok(());
+        }
+        ensure!(
+            current.as_ref() == self.existed.then_some(&self.saved),
+            "Settings changed outside this window. Restart to load them before editing."
+        );
+        ensure!(!self.path.is_symlink(), "Cannot replace a settings symlink");
+        let contents = toml::to_string_pretty(settings)?;
         let temp = dir.join(format!(".settings-{:032x}.tmp", rand::random::<u128>()));
         let mut file = fs::OpenOptions::new()
             .write(true)
@@ -80,8 +114,7 @@ impl SettingsStore {
             file.write_all(contents.as_bytes())?;
             file.sync_all()?;
 
-            // Refuse to replace a broken file, even if it changed after startup.
-            if load(&self.path)?.is_some() {
+            if self.existed {
                 fs::rename(&temp, &self.path)?;
             } else {
                 // Publish without replacing a concurrent first save or dangling symlink.
@@ -94,7 +127,7 @@ impl SettingsStore {
             let _ = fs::remove_file(&temp);
         }
         result?;
-        fs::File::open(dir)?.sync_all()?;
+        directory.sync_all()?;
         Ok(())
     }
 }
@@ -157,7 +190,7 @@ mod tests {
     fn first_save_creates_directories_and_edits_survive_restart() -> Result<()> {
         let dir = tempdir()?;
         let path = dir.0.join("nested/fisherwatch/settings.toml");
-        let (store, defaults) = SettingsStore::open_at(path.clone())?;
+        let (mut store, defaults) = SettingsStore::open_at(path.clone())?;
         assert_eq!(defaults, Settings::default());
         assert!(!path.exists());
         store.save(&defaults)?;
@@ -205,7 +238,7 @@ mod tests {
     fn broken_files_report_the_path_and_are_not_overwritten() -> Result<()> {
         let dir = tempdir()?;
         let path = dir.0.join("settings.toml");
-        let (store, defaults) = SettingsStore::open_at(path.clone())?;
+        let (mut store, defaults) = SettingsStore::open_at(path.clone())?;
         for bad in [
             "",
             "[config",
@@ -228,10 +261,43 @@ mod tests {
     }
 
     #[test]
+    fn a_stale_window_cannot_silently_replace_new_key_bindings() -> Result<()> {
+        let dir = tempdir()?;
+        let path = dir.0.join("settings.toml");
+        let (mut first, mut settings) = SettingsStore::open_at(path.clone())?;
+        for key in [KeyCode::KEY_F5, KeyCode::KEY_F6] {
+            let (mut second, mut edits) = SettingsStore::open_at(path.clone())?;
+            settings.config.cast_key = key;
+            first.save(&settings)?;
+            edits.always_on_top = true;
+            let error = second.save(&edits).unwrap_err();
+            assert!(format!("{error:#}").contains("changed outside"));
+            assert_eq!(SettingsStore::open_at(path.clone())?.1, settings);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_busy_settings_directory_reports_contention_without_blocking_the_gui() -> Result<()> {
+        let dir = tempdir()?;
+        let path = dir.0.join("settings.toml");
+        let (mut store, mut edits) = SettingsStore::open_at(path.clone())?;
+        let lock = fs::File::open(&dir.0)?;
+        flock(&lock, FlockOperation::NonBlockingLockExclusive)?;
+        edits.compact = true;
+        assert!(store.save(&edits).is_err());
+        assert!(!path.exists());
+        drop(lock);
+        store.save(&edits)?;
+        assert!(SettingsStore::open_at(path)?.1.compact);
+        Ok(())
+    }
+
+    #[test]
     fn invalid_edits_preserve_the_last_good_settings() -> Result<()> {
         let dir = tempdir()?;
         let path = dir.0.join("settings.toml");
-        let (store, mut settings) = SettingsStore::open_at(path.clone())?;
+        let (mut store, mut settings) = SettingsStore::open_at(path.clone())?;
         store.save(&settings)?;
         settings.config.cast_key = KeyCode::KEY_RESERVED;
         assert!(store.save(&settings).is_err());

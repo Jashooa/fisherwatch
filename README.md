@@ -146,7 +146,8 @@ Valid edits, compact mode, the pin and auto-scroll are saved automatically to
 `~/.config/fisherwatch/settings.toml`). A failed save is reported in
 **Activity**. If a settings file is invalid, fisherwatch reports the path at
 startup and leaves it untouched. Correct the file or move it aside to start
-with defaults.
+with defaults. If another window saves different settings, fisherwatch will
+not overwrite them. Restart the older window to load the changes.
 
 | Setting | Default | Description |
 |---|---|---|
@@ -248,6 +249,7 @@ so `"wow"` will match `"wow-64.exe"`.
 | `chrono` | Timestamp formatting in the log viewer |
 | `rand` | Randomised timing delays |
 | `serde` / `toml` | Configuration file format |
+| `rustix` | Prevent simultaneous writes to the settings directory |
 
 ---
 
