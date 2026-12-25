@@ -3,7 +3,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use pipewire::loop_::LoopRc;
 
 use super::Events;
@@ -73,6 +73,10 @@ impl<'a> Dispatch<'a> {
         if let Some(error) = self.events.failure.take() {
             return Err(error);
         }
+        ensure!(
+            !super::stalled(self.events.last_frame.get(), Instant::now()),
+            "Audio capture stalled; check the game's playback stream"
+        );
         if status < 0 {
             let error = io::Error::from_raw_os_error(-status);
             if error.kind() != io::ErrorKind::Interrupted {

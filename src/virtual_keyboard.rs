@@ -12,6 +12,11 @@ pub(crate) struct VirtualKeyboard {
 }
 
 impl VirtualKeyboard {
+    /// Opening the control node checks permissions without registering a device.
+    pub(crate) fn available() -> bool {
+        VirtualDevice::builder().is_ok()
+    }
+
     /// Create a new virtual keyboard that registers all keys needed by the config.
     pub(crate) fn new(config: &Config) -> Result<Self> {
         let mut keyset = AttributeSet::<KeyCode>::new();

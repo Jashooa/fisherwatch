@@ -64,7 +64,9 @@ pub(super) fn subscribe(stream: &Stream, events: Rc<Events>) -> Result<StreamLis
             let error = match state {
                 StreamState::Error(reason) => anyhow!("Capture failed: {reason}"),
                 StreamState::Unconnected => anyhow!("Capture disconnected"),
-                StreamState::Paused if capture.events.ready.get() => anyhow!("Capture paused"),
+                StreamState::Paused if capture.events.last_frame.get().is_some() => {
+                    anyhow!("Capture paused")
+                }
                 _ => return,
             };
             capture.events.fail(error);
@@ -114,7 +116,7 @@ fn process(stream: &Stream, capture: &mut Capture) {
         return;
     };
     let events = &capture.events;
-    if capture.channels == 0 || (events.ready.get() && !events.detector.borrow().listening()) {
+    if capture.channels == 0 {
         return;
     }
     let Some(data) = buffer.datas_mut().first_mut() else {
@@ -138,8 +140,10 @@ fn process(stream: &Stream, capture: &mut Capture) {
         };
         db
     };
-    events.ready.set(true);
-    events.detector.borrow_mut().observe(db, Instant::now());
+    let now = Instant::now();
+    events.last_frame.set(Some(now));
+    events.meter.observe(db);
+    events.detector.borrow_mut().observe(db, now);
 }
 
 /// SPA specifies a modulo offset within the mapped buffer. Never measure

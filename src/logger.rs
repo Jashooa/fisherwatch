@@ -3,14 +3,23 @@ use std::io::{self, Write};
 use chrono::Local;
 use crossbeam_channel::Sender;
 
-/// A [`log::Log`] implementation that formats each record with an `[HH:MM:SS]`
-/// timestamp and sends the resulting string over a crossbeam channel.
-///
-/// The GUI drains the receiving end every frame to populate the log viewer.
-/// Messages are also echoed to stderr so they're visible if the GUI isn't up yet
-/// (e.g. during early init) or when running under a terminal for debugging.
+#[derive(Clone, Copy)]
+pub(crate) enum Kind {
+    Info,
+    Phase,
+    Splash,
+    Warning,
+    Error,
+}
+
+pub(crate) struct Entry {
+    pub(crate) time: String,
+    pub(crate) kind: Kind,
+    pub(crate) message: String,
+}
+
 struct ChannelLogger {
-    tx: Sender<String>,
+    tx: Sender<Entry>,
 }
 
 impl log::Log for ChannelLogger {
@@ -22,28 +31,31 @@ impl log::Log for ChannelLogger {
         if !self.enabled(record.metadata()) {
             return;
         }
-
-        let timestamp = Local::now().format("%H:%M:%S");
-        let line = format!("[{}] {}", timestamp, record.args());
-
-        // A closed terminal pipe must not take down the worker or its GUI.
-        let _ = writeln!(io::stderr().lock(), "{line}");
-
-        // Best-effort send — if the channel is full or disconnected we just
-        // drop the message rather than blocking or panicking.
-        let _ = self.tx.try_send(line);
+        let kind = match (record.level(), record.target()) {
+            (log::Level::Error, _) => Kind::Error,
+            (log::Level::Warn, _) => Kind::Warning,
+            (_, "fisherwatch::phase") => Kind::Phase,
+            (_, "fisherwatch::splash") => Kind::Splash,
+            _ => Kind::Info,
+        };
+        let time = Local::now().format("%H:%M:%S").to_string();
+        let mut message = record.args().to_string();
+        if message.contains(['\r', '\n']) {
+            message = message.replace(['\r', '\n'], " ");
+        }
+        // Neither terminal failure nor a full GUI queue should halt fishing.
+        let _ = writeln!(io::stderr().lock(), "[{time}] {message}");
+        let _ = self.tx.try_send(Entry {
+            time,
+            kind,
+            message,
+        });
     }
 
     fn flush(&self) {}
 }
 
-/// Install the channel logger as the global `log` backend.
-///
-/// Must be called **once**, before any `log::info!` / `log::warn!` / etc.
-/// calls.  `tx` is the sending half of a bounded crossbeam channel whose
-/// receiving end is owned by the GUI.
-pub(crate) fn init(tx: Sender<String>) {
-    log::set_boxed_logger(Box::new(ChannelLogger { tx }))
-        .expect("logger already initialised — init() must only be called once");
+pub(crate) fn init(tx: Sender<Entry>) {
+    log::set_boxed_logger(Box::new(ChannelLogger { tx })).expect("logger already initialised");
     log::set_max_level(log::LevelFilter::Info);
 }

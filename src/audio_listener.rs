@@ -4,7 +4,8 @@ mod signal;
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
-use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -17,6 +18,37 @@ use dispatch::{Dispatch, Wake};
 use signal::{Detector, Window};
 
 const STREAM_START_TIMEOUT: Duration = Duration::from_secs(10);
+const STALL_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// One peak per dashboard frame. NaN is reserved for an empty interval;
+/// negative infinity is a valid measurement of digital silence.
+pub(crate) struct Meter(AtomicU32);
+
+impl Default for Meter {
+    fn default() -> Self {
+        Self(AtomicU32::new(f32::NAN.to_bits()))
+    }
+}
+
+impl Meter {
+    fn observe(&self, db: f32) {
+        let _ = self
+            .0
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |bits| {
+                let peak = f32::from_bits(bits);
+                (peak.is_nan() || db > peak).then_some(db.to_bits())
+            });
+    }
+
+    pub(crate) fn take(&self) -> Option<f32> {
+        let db = f32::from_bits(self.0.swap(f32::NAN.to_bits(), Ordering::Relaxed));
+        (!db.is_nan()).then_some(db)
+    }
+}
+
+fn stalled(last: Option<Instant>, now: Instant) -> bool {
+    last.is_some_and(|last| now.saturating_duration_since(last) >= STALL_TIMEOUT)
+}
 
 struct Target {
     id: u32,
@@ -25,7 +57,8 @@ struct Target {
 
 struct Events {
     target: OnceCell<Target>,
-    ready: Cell<bool>,
+    last_frame: Cell<Option<Instant>>,
+    meter: Arc<Meter>,
     failure: Cell<Option<anyhow::Error>>,
     detector: RefCell<Detector>,
 }
@@ -57,17 +90,19 @@ pub(crate) enum ListenResult {
     Stopped,
 }
 
-/// Keep the stream, all its listeners and the fishing loop on the same worker.
+/// Keep the stream, all its listeners and the session on the same worker.
 /// Each listener drops before its source, including on cancellation or error.
 pub(crate) fn with_capture(
     config: &Config,
     stop: &AtomicBool,
-    fish: impl FnOnce(&AudioListener<'_>) -> Result<()>,
+    meter: Arc<Meter>,
+    session: impl FnOnce(&AudioListener<'_>) -> Result<()>,
 ) -> Result<()> {
     let event_loop = LoopRc::new(None).context("Cannot create PipeWire loop")?;
     let events = Rc::new(Events {
         target: OnceCell::new(),
-        ready: Cell::new(false),
+        last_frame: Cell::new(None),
+        meter,
         failure: Cell::new(None),
         detector: RefCell::new(Detector::new(
             config.db_threshold,
@@ -105,9 +140,9 @@ pub(crate) fn with_capture(
     let deadline = Instant::now() + STREAM_START_TIMEOUT;
     match audio
         .dispatch
-        .wait_until(Some(deadline), || events.ready.get())?
+        .wait_until(Some(deadline), || events.last_frame.get().is_some())?
     {
-        Wake::Ready => fish(&audio),
+        Wake::Ready => session(&audio),
         Wake::Stopped => Ok(()),
         Wake::Timeout => bail!(
             "No audio buffers from the selected playback stream. Check the game audio and WirePlumber."
@@ -165,6 +200,11 @@ fn matches_playback(class: Option<&str>, app: &str, needle: &str) -> bool {
 }
 
 impl AudioListener<'_> {
+    pub(crate) fn monitor(&self) -> Result<()> {
+        self.dispatch.wait_until(None, || false)?;
+        Ok(())
+    }
+
     /// Dispatch pending node removals before emitting input, including between
     /// the lure and rod taps, which have no intervening wait.
     pub(crate) fn active(&self) -> Result<bool> {
@@ -207,7 +247,30 @@ impl AudioListener<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::matches_playback;
+    use super::*;
+
+    #[test]
+    fn frame_peak_resets_and_distinguishes_silence_from_missing_audio() {
+        let meter = Meter::default();
+        assert_eq!(meter.take(), None);
+        for db in [-30.0, -10.0, -28.0, f32::NEG_INFINITY] {
+            meter.observe(db);
+        }
+        assert_eq!(meter.take(), Some(-10.0));
+        meter.observe(f32::NEG_INFINITY);
+        assert_eq!(meter.take(), Some(f32::NEG_INFINITY));
+        assert_eq!(meter.take(), None);
+    }
+
+    #[test]
+    fn watchdog_only_applies_after_the_first_frame() {
+        let last = Instant::now();
+        let deadline = last + STALL_TIMEOUT;
+        assert!(!stalled(None, deadline));
+        assert!(!stalled(Some(last), deadline - Duration::from_nanos(1)));
+        assert!(stalled(Some(last), deadline));
+        assert!(!stalled(Some(deadline), deadline));
+    }
 
     #[test]
     fn only_matching_audio_playback_is_eligible() {

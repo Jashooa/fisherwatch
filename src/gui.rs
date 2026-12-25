@@ -1,125 +1,160 @@
-use std::collections::VecDeque;
+mod activity;
+mod autosave;
+mod bindings;
+mod editor;
+mod header;
+mod icons;
+mod meter;
+mod summary;
+mod theme;
+
 use std::time::Duration;
 
 use crossbeam_channel::Receiver;
-use eframe::egui::{self, Ui};
+use eframe::egui::{self, Context, Frame, Margin, RichText, Ui};
 
-use crate::bot::{Bot, Status};
-use crate::config::Config;
-use crate::config_editor;
+use crate::bot::{Bot, KeyboardStatus, Mode, Snapshot, Status};
+use crate::logger::Entry;
+use crate::settings::{Settings, SettingsStore};
+use activity::Activity;
+use autosave::Autosave;
+use editor::Editor;
+use header::Window;
+use meter::Meter;
 
-const MAX_LOG_ENTRIES: usize = 1_000;
-const REFRESH_INTERVAL: Duration = Duration::from_millis(100);
+pub(crate) use header::viewport;
+
+const LIVE_REFRESH: Duration = Duration::from_millis(50);
+const IDLE_REFRESH: Duration = Duration::from_millis(500);
+const LOG_CHROME: f32 = 74.0;
 
 pub(crate) struct FisherWatchApp {
-    log_rx: Receiver<String>,
-    logs: VecDeque<String>,
-    config: Config,
     bot: Bot,
-    auto_scroll: bool,
+    settings: Settings,
+    autosave: Autosave,
+    editor: Editor,
+    meter: Meter,
+    activity: Activity,
+    window: Window,
 }
 
 impl FisherWatchApp {
-    pub(crate) fn new(log_rx: Receiver<String>) -> Self {
+    pub(crate) fn new(
+        ctx: &Context,
+        log_rx: Receiver<Entry>,
+        store: SettingsStore,
+        settings: Settings,
+    ) -> Self {
+        theme::install(ctx);
         Self {
-            log_rx,
-            logs: VecDeque::with_capacity(MAX_LOG_ENTRIES),
-            config: Config::default(),
             bot: Bot::default(),
-            auto_scroll: true,
+            autosave: Autosave::new(store, &settings),
+            settings,
+            editor: Editor::default(),
+            meter: Meter::default(),
+            activity: Activity::new(log_rx),
+            window: Window::default(),
         }
     }
 
-    fn drain_logs(&mut self) {
-        for line in self.log_rx.try_iter() {
-            if self.logs.len() == MAX_LOG_ENTRIES {
-                self.logs.pop_front();
-            }
-            self.logs.push_back(line);
-        }
-    }
-
-    fn header(&mut self, ui: &mut Ui, status: Status) {
-        let validation = self.config.validate();
-        ui.horizontal(|ui| {
-            ui.heading("fisherwatch");
-            ui.with_layout(
-                egui::Layout::right_to_left(egui::Align::Center),
-                |ui| match status {
-                    Status::Stopped => {
-                        let start = ui.add_enabled(validation.is_ok(), egui::Button::new("Start"));
-                        if start.clicked() {
-                            self.bot.start(&self.config).unwrap_or_else(|error| {
-                                log::error!("Cannot start: {error:#}");
-                            });
-                        }
-                        ui.weak("Stopped");
-                    }
-                    Status::WaitingForAudio | Status::Running => {
-                        if ui.button("Stop").clicked() {
-                            self.bot.stop();
-                        }
-                        if status == Status::WaitingForAudio {
-                            ui.label("Waiting for audio");
-                        } else {
-                            ui.colored_label(egui::Color32::from_rgb(80, 200, 80), "Running");
-                        }
-                    }
-                    Status::Stopping => {
-                        ui.add_enabled(false, egui::Button::new("Stopping…"));
-                    }
-                },
-            );
-        });
-        if let Err(message) = validation {
-            ui.colored_label(ui.visuals().error_fg_color, message);
-        }
-    }
-
-    fn log_view(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            ui.heading("Log");
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.checkbox(&mut self.auto_scroll, "Auto-scroll");
-                if ui.button("Clear").clicked() {
-                    self.logs.clear();
+    fn dashboard(&mut self, ui: &mut Ui, session: &Snapshot) -> bool {
+        let available = ui.available_height();
+        egui::ScrollArea::vertical()
+            .id_salt("dashboard")
+            .show(ui, |ui| {
+                let top = ui.cursor().top();
+                ui.spacing_mut().item_spacing.y = theme::GAP;
+                let monitor = theme::card()
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 6.0;
+                        self.meter
+                            .show(ui, &mut self.settings.config, session, false)
+                    })
+                    .inner;
+                if let Some(message) = self
+                    .settings
+                    .config
+                    .validate()
+                    .err()
+                    .or(session.error.as_deref())
+                {
+                    ui.label(RichText::new(message).color(theme::CORAL).size(14.0));
                 }
-            });
-        });
+                ui.scope(|ui| {
+                    ui.spacing_mut().item_spacing.y = 6.0;
+                    summary::show(ui, session, &self.settings.config, false);
+                });
+                self.editor
+                    .show(ui, &mut self.settings, &mut self.autosave, session);
+                let log_height = available - (ui.cursor().top() - top) - LOG_CHROME;
+                self.activity
+                    .show(ui, &mut self.settings.auto_scroll, log_height);
+                monitor
+            })
+            .inner
+    }
 
-        let row_height = ui.text_style_height(&egui::TextStyle::Monospace);
-        egui::ScrollArea::both()
-            .id_salt("log")
-            .auto_shrink(false)
-            .stick_to_bottom(self.auto_scroll)
-            .show_rows(ui, row_height, self.logs.len(), |ui, rows| {
-                for index in rows {
-                    let text = egui::RichText::new(&self.logs[index]).monospace();
-                    ui.add(egui::Label::new(text).extend());
-                }
-            });
+    fn compact(&mut self, ui: &mut Ui, session: &Snapshot) -> bool {
+        ui.spacing_mut().item_spacing.y = 4.0;
+        ui.spacing_mut().interact_size.y = 20.0;
+        ui.spacing_mut().button_padding.y = 3.0;
+        let monitor = self
+            .meter
+            .show(ui, &mut self.settings.config, session, true);
+        ui.separator();
+        summary::show(ui, session, &self.settings.config, true);
+        monitor
+    }
+
+    fn start(&mut self, mode: Mode) {
+        if let Err(error) = self.bot.start(&self.settings.config, mode) {
+            log::error!("Cannot start: {error:#}");
+        }
     }
 }
 
 impl eframe::App for FisherWatchApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        let status = self.bot.status();
-        self.drain_logs();
-        egui::TopBottomPanel::top("header").show(ctx, |ui| self.header(ui, status));
-        egui::CentralPanel::default().show(ctx, |ui| {
-            egui::CollapsingHeader::new("Settings").show(ui, |ui| {
-                egui::ScrollArea::both()
-                    .id_salt("settings_scroll")
-                    .max_height(ui.available_height() * 0.7)
-                    .show(ui, |ui| {
-                        ui.add_enabled_ui(status == Status::Stopped, |ui| {
-                            config_editor::show(ui, &mut self.config);
-                        });
-                    });
-            });
-            ui.separator();
-            self.log_view(ui);
-        });
-        ctx.request_repaint_after(REFRESH_INTERVAL);
+    fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        let session = self.bot.snapshot();
+        self.activity.drain();
+        self.meter.update(&session);
+        self.editor.capture(ctx, &mut self.settings, &session);
+        let can_start = self.settings.config.validate().is_ok()
+            && session.keyboard != KeyboardStatus::Unavailable;
+        let toggle = self
+            .window
+            .show(ctx, &mut self.settings, &session, can_start);
+        let margin = if self.settings.compact {
+            Margin::symmetric(12, 8)
+        } else {
+            Margin::symmetric(theme::INSET, 16)
+        };
+        let monitor = egui::CentralPanel::default()
+            .frame(Frame::new().fill(theme::BACKGROUND).inner_margin(margin))
+            .show(ctx, |ui| {
+                if self.settings.compact {
+                    self.compact(ui, &session)
+                } else {
+                    self.dashboard(ui, &session)
+                }
+            })
+            .inner;
+        if toggle {
+            if session.status == Status::Stopped {
+                self.start(Mode::Fishing);
+            } else {
+                self.bot.stop();
+            }
+        } else if monitor {
+            self.start(Mode::Monitor);
+        }
+        self.autosave.update(ctx, &self.settings);
+        let idle = !toggle && !monitor && session.status == Status::Stopped;
+        ctx.request_repaint_after(if idle { IDLE_REFRESH } else { LIVE_REFRESH });
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.bot.stop();
+        self.autosave.flush(&self.settings);
     }
 }

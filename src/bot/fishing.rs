@@ -1,4 +1,4 @@
-use std::sync::Mutex;
+use super::{Phase, SessionState};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
@@ -19,18 +19,10 @@ pub(super) trait Actions {
     fn listen(&mut self, timeout: Duration) -> Result<ListenResult>;
 }
 
-#[derive(Default)]
-pub(super) struct LureTimer {
-    completed_at: Mutex<Option<Instant>>,
-}
-
-impl LureTimer {
-    fn completion(&self) -> Option<Instant> {
-        *self.completed_at.lock().expect("lure timer poisoned")
-    }
-
+impl SessionState {
     fn due(&self, now: Instant, duration: Duration) -> bool {
-        self.completion()
+        self.progress()
+            .lure_completed_at
             .is_none_or(|last| now.saturating_duration_since(last) >= duration)
     }
 
@@ -38,14 +30,15 @@ impl LureTimer {
         if !config.lure_enabled || !self.due(Instant::now(), config.lure_duration) {
             return Ok(true);
         }
-        log::info!("Applying lure...");
+        self.progress().phase = Phase::ApplyingLure;
+        log::info!(target: "fisherwatch::phase", "Applying lure...");
         if !game.tap(config.lure_key)? || !game.tap(config.fishing_rod_key)? {
             return Ok(false);
         }
 
         // The game keeps casting if the user stops the bot during the wait.
         let completion = Instant::now() + LURE_CAST_TIME;
-        *self.completed_at.lock().expect("lure timer poisoned") = Some(completion);
+        self.progress().lure_completed_at = Some(completion);
         if !game.wait(LURE_CAST_TIME)? {
             return Ok(false);
         }
@@ -61,8 +54,9 @@ impl LureTimer {
     }
 }
 
-pub(super) fn run(game: &mut impl Actions, config: &Config, lure: &LureTimer) -> Result<()> {
-    log::info!(
+pub(super) fn run(game: &mut impl Actions, config: &Config, state: &SessionState) -> Result<()> {
+    state.progress().phase = Phase::Starting;
+    log::info!(target: "fisherwatch::phase",
         "Audio ready. Focus the game; fishing starts in {}s...",
         STARTUP_DELAY.as_secs()
     );
@@ -70,22 +64,34 @@ pub(super) fn run(game: &mut impl Actions, config: &Config, lure: &LureTimer) ->
         return Ok(());
     }
 
-    while lure.apply_if_due(game, config)? {
-        log::info!("Casting...");
-        if !game.tap(config.cast_key)? || !game.wait(config.cast_delay)? {
+    while state.apply_if_due(game, config)? {
+        state.progress().phase = Phase::Casting;
+        log::info!(target: "fisherwatch::phase", "Casting...");
+        if !game.tap(config.cast_key)? {
             break;
         }
-        log::info!("Listening for splash...");
+        state.progress().casts += 1;
+        if !game.wait(config.cast_delay)? {
+            break;
+        }
+        state.progress().phase = Phase::Listening;
+        log::info!(target: "fisherwatch::phase", "Listening for splash...");
         let start = Instant::now();
         match game.listen(config.listen_timeout)? {
             ListenResult::Stopped => break,
             ListenResult::Timeout { peak } => {
+                state.progress().timeouts += 1;
                 log::warn!("No splash detected (peak {peak:.1} dBFS); recasting...");
             }
             ListenResult::Splash(db) => {
+                {
+                    let mut progress = state.progress();
+                    progress.splashes += 1;
+                    progress.phase = Phase::Reacting;
+                }
                 let reaction =
                     rand::rng().random_range(config.react_delay_min..=config.react_delay_max);
-                log::info!(
+                log::info!(target: "fisherwatch::splash",
                     "Splash detected! ({db:.1} dBFS after {:.1}s); reacting in {} ms",
                     start.elapsed().as_secs_f64(),
                     reaction.as_millis()
@@ -96,7 +102,8 @@ pub(super) fn run(game: &mut impl Actions, config: &Config, lure: &LureTimer) ->
             }
         }
         let recast = rand::rng().random_range(config.recast_delay_min..=config.recast_delay_max);
-        log::info!("Waiting {:.1}s before next cast...", recast.as_secs_f64());
+        state.progress().phase = Phase::Recasting;
+        log::info!(target: "fisherwatch::phase", "Waiting {:.1}s before next cast...", recast.as_secs_f64());
         if !game.wait(recast)? {
             break;
         }

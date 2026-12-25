@@ -43,7 +43,7 @@ fn stop_after_rod_preserves_refresh_deadline_and_never_casts_early() {
         post_lure_delay: Duration::from_secs(3),
         ..Config::default()
     };
-    let lure = LureTimer::default();
+    let lure = SessionState::default();
     let mut game = Session {
         stop_during: Some(config.post_lure_delay),
         ..Session::default()
@@ -59,7 +59,7 @@ fn stop_after_rod_preserves_refresh_deadline_and_never_casts_early() {
             Wait(config.post_lure_delay),
         ]
     );
-    let completion = lure.completion().unwrap();
+    let completion = lure.progress().lure_completed_at.unwrap();
     let expiry = completion + config.lure_duration;
     assert!(!lure.due(expiry - Duration::from_nanos(1), config.lure_duration));
     assert!(lure.due(expiry, config.lure_duration));
@@ -87,7 +87,7 @@ fn interrupted_lure_cast_skips_post_delay_and_remembers_pending_completion() {
         stop_during: Some(LURE_CAST_TIME),
         ..Session::default()
     };
-    let lure = LureTimer::default();
+    let lure = SessionState::default();
     let before = Instant::now();
     assert!(!lure.apply_if_due(&mut game, &config).unwrap());
     assert_eq!(
@@ -98,7 +98,7 @@ fn interrupted_lure_cast_skips_post_delay_and_remembers_pending_completion() {
             Wait(LURE_CAST_TIME)
         ]
     );
-    assert!(lure.completion().unwrap() >= before + LURE_CAST_TIME);
+    assert!(lure.progress().lure_completed_at.unwrap() >= before + LURE_CAST_TIME);
 }
 
 #[test]
@@ -111,15 +111,17 @@ fn disabled_lure_preserves_the_timer_and_fixed_delays_allow_a_catch() {
         recast_delay_max: Duration::ZERO,
         ..Config::default()
     };
-    let lure = LureTimer::default();
+    let lure = SessionState::default();
     let completion = Instant::now() - config.lure_duration;
-    *lure.completed_at.lock().unwrap() = Some(completion);
+    lure.progress().lure_completed_at = Some(completion);
     let mut game = Session {
         results: [Ok(ListenResult::Splash(-21.0)), Ok(ListenResult::Stopped)].into(),
         ..Session::default()
     };
     run(&mut game, &config, &lure).unwrap();
-    assert_eq!(lure.completion(), Some(completion));
+    assert_eq!(lure.progress().lure_completed_at, Some(completion));
+    assert_eq!(lure.progress().casts, 2);
+    assert_eq!(lure.progress().splashes, 1);
     assert_eq!(
         game.actions,
         [
@@ -143,7 +145,7 @@ fn a_failed_rod_press_does_not_consume_the_lure_duration() {
         post_lure_delay: Duration::ZERO,
         ..Config::default()
     };
-    let lure = LureTimer::default();
+    let lure = SessionState::default();
     let mut game = Session {
         failed_key: Some(config.fishing_rod_key),
         ..Session::default()
@@ -157,7 +159,7 @@ fn a_failed_rod_press_does_not_consume_the_lure_duration() {
             Tap(config.fishing_rod_key)
         ]
     );
-    assert!(lure.completion().is_none());
+    assert!(lure.progress().lure_completed_at.is_none());
 
     let mut restarted = Session {
         results: [Ok(ListenResult::Stopped)].into(),
@@ -195,7 +197,10 @@ fn a_timeout_skips_interaction_and_recasts_only_after_the_delay() {
         .into(),
         ..Session::default()
     };
-    run(&mut game, &config, &LureTimer::default()).unwrap();
+    let state = SessionState::default();
+    run(&mut game, &config, &state).unwrap();
+    assert_eq!(state.progress().timeouts, 1);
+    assert_eq!(state.progress().splashes, 0);
     assert_eq!(
         game.actions,
         [
@@ -225,7 +230,9 @@ fn stop_during_reaction_never_sends_interact() {
         results: [Ok(ListenResult::Splash(-12.0))].into(),
         ..Session::default()
     };
-    run(&mut game, &config, &LureTimer::default()).unwrap();
+    let state = SessionState::default();
+    run(&mut game, &config, &state).unwrap();
+    assert_eq!(state.progress().splashes, 1);
     assert_eq!(
         game.actions,
         [
@@ -239,6 +246,50 @@ fn stop_during_reaction_never_sends_interact() {
 }
 
 #[test]
+fn only_successful_cast_taps_count_even_if_stopped_before_listening() {
+    let config = Config {
+        lure_enabled: false,
+        ..Config::default()
+    };
+    let state = SessionState::default();
+    let mut game = Session {
+        failed_key: Some(config.cast_key),
+        stop_during: Some(config.cast_delay),
+        ..Session::default()
+    };
+    assert!(run(&mut game, &config, &state).is_err());
+    assert_eq!(state.progress().casts, 0);
+    game.failed_key = None;
+    run(&mut game, &config, &state).unwrap();
+    assert_eq!(state.progress().casts, 1);
+    assert_eq!(state.progress().timeouts, 0);
+}
+
+#[test]
+fn monitoring_preserves_stats_and_restarting_fishing_keeps_pending_lure() {
+    use crate::bot::Mode;
+
+    let state = SessionState::default();
+    let mut progress = state.progress();
+    let completion = Instant::now() + LURE_CAST_TIME;
+    progress.lure_completed_at = Some(completion);
+    progress.casts = 3;
+    progress.splashes = 2;
+    progress.timeouts = 1;
+    progress.begin(Mode::Monitor);
+    assert_eq!(
+        (progress.casts, progress.splashes, progress.timeouts),
+        (3, 2, 1)
+    );
+    progress.begin(Mode::Fishing);
+    assert_eq!(
+        (progress.casts, progress.splashes, progress.timeouts),
+        (0, 0, 0)
+    );
+    assert_eq!(progress.lure_completed_at, Some(completion));
+}
+
+#[test]
 fn disconnect_ends_session_instead_of_triggering_a_recast() {
     let config = Config {
         lure_enabled: false,
@@ -248,7 +299,9 @@ fn disconnect_ends_session_instead_of_triggering_a_recast() {
         results: [Err(anyhow::anyhow!("stream lost"))].into(),
         ..Session::default()
     };
-    let result = run(&mut game, &config, &LureTimer::default());
+    let state = SessionState::default();
+    let result = run(&mut game, &config, &state);
+    assert_eq!(state.progress().timeouts, 0);
     assert_eq!(result.unwrap_err().to_string(), "stream lost");
     assert_eq!(
         game.actions,

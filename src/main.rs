@@ -1,10 +1,10 @@
 mod audio_listener;
 mod bot;
 mod config;
-mod config_editor;
 mod gui;
 mod keys;
 mod logger;
+mod settings;
 mod virtual_keyboard;
 
 use anyhow::Result;
@@ -17,10 +17,9 @@ fn main() -> Result<()> {
     logger::init(log_tx);
     log::info!("fisherwatch starting up");
 
+    let (store, settings) = settings::SettingsStore::open()?;
     let options = eframe::NativeOptions {
-        viewport: eframe::egui::ViewportBuilder::default()
-            .with_inner_size([650.0, 750.0])
-            .with_min_inner_size([400.0, 280.0]),
+        viewport: gui::viewport(&settings),
         ..Default::default()
     };
 
@@ -28,7 +27,14 @@ fn main() -> Result<()> {
     let result = eframe::run_native(
         "fisherwatch",
         options,
-        Box::new(move |_cc| Ok(Box::new(gui::FisherWatchApp::new(log_rx)))),
+        Box::new(move |cc| {
+            Ok(Box::new(gui::FisherWatchApp::new(
+                &cc.egui_ctx,
+                log_rx,
+                store,
+                settings,
+            )))
+        }),
     );
 
     // SAFETY: The app owns the bot. Its Drop joins the only worker, which
