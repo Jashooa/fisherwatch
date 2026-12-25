@@ -1,97 +1,115 @@
+use std::ops::RangeInclusive;
 use std::time::Duration;
 
+use eframe::egui::{self, Ui};
+use evdev::KeyCode;
+
 use crate::config::Config;
-use crate::keys::{SELECTABLE_KEYS, key_index};
+use crate::keys::{SELECTABLE_KEYS, key_label};
 
-// ---------------------------------------------------------------------------
-// Config editor — holds the raw primitive values the egui widgets bind to.
-// ---------------------------------------------------------------------------
+pub(crate) fn show(ui: &mut Ui, config: &mut Config) {
+    egui::Grid::new("settings")
+        .num_columns(2)
+        .spacing([12.0, 6.0])
+        .show(ui, |ui| {
+            key_row(ui, "Cast key:", &mut config.cast_key);
+            key_row(ui, "Interact key:", &mut config.interact_key);
 
-/// Mirror of [`Config`] using primitive types that are convenient for egui's
-/// `DragValue` and `ComboBox` widgets.  Converted to / from a real `Config`
-/// when the bot is started.
-pub(crate) struct ConfigEditor {
-    pub(crate) cast_key_idx: usize,
-    pub(crate) interact_key_idx: usize,
-    pub(crate) lure_enabled: bool,
-    pub(crate) lure_key_idx: usize,
-    pub(crate) fishing_rod_key_idx: usize,
-    pub(crate) lure_duration_seconds: u32,
-    pub(crate) post_lure_delay_seconds: u32,
-    pub(crate) db_threshold: f32,
-    pub(crate) cast_delay_ms: u32,
-    pub(crate) listen_timeout_ms: u32,
-    pub(crate) react_delay_min_ms: u32,
-    pub(crate) react_delay_max_ms: u32,
-    pub(crate) recast_delay_min_ms: u32,
-    pub(crate) recast_delay_max_ms: u32,
-    pub(crate) detection_cooldown_ms: u32,
-    pub(crate) app_name_match: String,
+            ui.label("Lure refresh:");
+            ui.checkbox(&mut config.lure_enabled, "Enabled");
+            ui.end_row();
+            if config.lure_enabled {
+                key_row(ui, "Lure key:", &mut config.lure_key);
+                key_row(ui, "Fishing rod key:", &mut config.fishing_rod_key);
+                ui.label("Lure duration:");
+                seconds(ui, &mut config.lure_duration, 1..=86_400, 10);
+                ui.end_row();
+                ui.label("Post-lure delay:");
+                seconds(ui, &mut config.post_lure_delay, 0..=60, 1)
+                    .on_hover_text("Extra wait after the five-second lure cast.");
+                ui.end_row();
+            }
+
+            ui.label("dB threshold:");
+            ui.add(
+                egui::DragValue::new(&mut config.db_threshold)
+                    .speed(0.5)
+                    .range(-60.0..=0.0)
+                    .suffix(" dBFS"),
+            )
+            .on_hover_text("Lower the threshold to detect quieter splashes.");
+            ui.end_row();
+            ui.label("Cast delay:");
+            milliseconds(ui, &mut config.cast_delay, 0..=10_000, 50);
+            ui.end_row();
+            ui.label("Listen timeout:");
+            milliseconds(ui, &mut config.listen_timeout, 1_000..=120_000, 500);
+            ui.end_row();
+            ui.label("React delay:");
+            ui.horizontal(|ui| {
+                milliseconds(ui, &mut config.react_delay_min, 0..=5_000, 10);
+                ui.label("–");
+                milliseconds(ui, &mut config.react_delay_max, 0..=5_000, 10);
+            });
+            ui.end_row();
+            ui.label("Recast delay:");
+            ui.horizontal(|ui| {
+                milliseconds(ui, &mut config.recast_delay_min, 0..=10_000, 50);
+                ui.label("–");
+                milliseconds(ui, &mut config.recast_delay_max, 0..=10_000, 50);
+            });
+            ui.end_row();
+            ui.label("Detection cooldown:");
+            milliseconds(ui, &mut config.detection_cooldown, 0..=5_000, 50);
+            ui.end_row();
+            ui.label("App name match:");
+            ui.text_edit_singleline(&mut config.app_name_match);
+            ui.end_row();
+        });
 }
 
-impl ConfigEditor {
-    /// Populate the editor from an existing [`Config`].
-    pub(crate) fn from_config(config: &Config) -> Self {
-        Self {
-            cast_key_idx: key_index(config.cast_key),
-            interact_key_idx: key_index(config.interact_key),
-            lure_enabled: config.lure_enabled,
-            lure_key_idx: key_index(config.lure_key),
-            fishing_rod_key_idx: key_index(config.fishing_rod_key),
-            lure_duration_seconds: config.lure_duration.as_secs() as u32,
-            post_lure_delay_seconds: config.post_lure_delay.as_secs() as u32,
-            db_threshold: config.db_threshold,
-            cast_delay_ms: config.cast_delay.as_millis() as u32,
-            listen_timeout_ms: config.listen_timeout.as_millis() as u32,
-            react_delay_min_ms: config.react_delay_min.as_millis() as u32,
-            react_delay_max_ms: config.react_delay_max.as_millis() as u32,
-            recast_delay_min_ms: config.recast_delay_min.as_millis() as u32,
-            recast_delay_max_ms: config.recast_delay_max.as_millis() as u32,
-            detection_cooldown_ms: config.detection_cooldown.as_millis() as u32,
-            app_name_match: config.app_name_match.clone(),
-        }
-    }
-
-    /// Build a [`Config`] from the current editor values.
-    pub(crate) fn to_config(&self) -> Config {
-        Config {
-            cast_key: SELECTABLE_KEYS[self.cast_key_idx],
-            interact_key: SELECTABLE_KEYS[self.interact_key_idx],
-            lure_enabled: self.lure_enabled,
-            lure_key: SELECTABLE_KEYS[self.lure_key_idx],
-            fishing_rod_key: SELECTABLE_KEYS[self.fishing_rod_key_idx],
-            lure_duration: Duration::from_secs(self.lure_duration_seconds as u64),
-            post_lure_delay: Duration::from_secs(self.post_lure_delay_seconds as u64),
-            db_threshold: self.db_threshold,
-            cast_delay: Duration::from_millis(self.cast_delay_ms as u64),
-            listen_timeout: Duration::from_millis(self.listen_timeout_ms as u64),
-            react_delay_min: Duration::from_millis(self.react_delay_min_ms as u64),
-            react_delay_max: Duration::from_millis(self.react_delay_max_ms as u64),
-            recast_delay_min: Duration::from_millis(self.recast_delay_min_ms as u64),
-            recast_delay_max: Duration::from_millis(self.recast_delay_max_ms as u64),
-            detection_cooldown: Duration::from_millis(self.detection_cooldown_ms as u64),
-            app_name_match: self.app_name_match.clone(),
-        }
-    }
+fn key_row(ui: &mut Ui, label: &str, selected: &mut KeyCode) {
+    ui.label(label);
+    egui::ComboBox::from_id_salt(label)
+        .selected_text(key_label(*selected))
+        .show_ui(ui, |ui| {
+            for &key in SELECTABLE_KEYS {
+                ui.selectable_value(selected, key, key_label(key));
+            }
+        });
+    ui.end_row();
 }
 
-#[cfg(test)]
-mod tests {
-    use super::ConfigEditor;
-    use crate::config::Config;
-    use std::time::Duration;
+fn seconds(
+    ui: &mut Ui,
+    duration: &mut Duration,
+    range: RangeInclusive<u64>,
+    speed: u32,
+) -> egui::Response {
+    let mut seconds = duration.as_secs();
+    let response = ui.add(
+        egui::DragValue::new(&mut seconds)
+            .range(range)
+            .speed(speed)
+            .suffix(" s"),
+    );
+    if response.changed() {
+        *duration = Duration::from_secs(seconds);
+    }
+    response
+}
 
-    #[test]
-    fn editor_round_trips_lure_settings() {
-        let config = Config {
-            lure_enabled: false,
-            post_lure_delay: Duration::from_secs(17),
-            ..Config::default()
-        };
-
-        let round_trip = ConfigEditor::from_config(&config).to_config();
-
-        assert!(!round_trip.lure_enabled);
-        assert_eq!(round_trip.post_lure_delay, Duration::from_secs(17));
+fn milliseconds(ui: &mut Ui, duration: &mut Duration, range: RangeInclusive<u64>, speed: u32) {
+    let mut millis = duration.as_millis() as u64;
+    if ui
+        .add(
+            egui::DragValue::new(&mut millis)
+                .range(range)
+                .speed(speed)
+                .suffix(" ms"),
+        )
+        .changed()
+    {
+        *duration = Duration::from_millis(millis);
     }
 }

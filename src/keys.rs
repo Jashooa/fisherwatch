@@ -1,9 +1,5 @@
 use evdev::KeyCode;
 
-// ---------------------------------------------------------------------------
-// Key-code helpers (used by the GUI config editor and config conversion).
-// ---------------------------------------------------------------------------
-
 /// Keys the user can pick from in the config editor combo-boxes.
 /// Covers digits, letters, F-keys, and common punctuation — enough for any
 /// WoW key-bind.
@@ -72,12 +68,10 @@ pub(crate) const SELECTABLE_KEYS: &[KeyCode] = &[
 /// Pretty-print a [`KeyCode`] for the UI — strips the `KEY_` prefix so
 /// `KEY_F1` becomes `"F1"`, `KEY_0` becomes `"0"`, etc.
 pub(crate) fn key_label(key: KeyCode) -> String {
-    let raw = format!("{:?}", key);
-    raw.strip_prefix("KEY_").unwrap_or(&raw).to_string()
-}
-
-/// Find the index of `key` inside [`SELECTABLE_KEYS`], falling back to `0`
-/// if the key isn't in the list.
-pub(crate) fn key_index(key: KeyCode) -> usize {
-    SELECTABLE_KEYS.iter().position(|&k| k == key).unwrap_or(0)
+    let mut label = format!("{key:?}");
+    const PREFIX: &str = "KEY_";
+    if label.starts_with(PREFIX) {
+        label.drain(..PREFIX.len());
+    }
+    label
 }
