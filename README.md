@@ -105,17 +105,48 @@ The compiled binary is at `target/release/fisherwatch`.
 ./target/release/fisherwatch
 ```
 
-The bot does **not** start automatically. Check Settings, then press **Start**.
+The app opens **stopped**. Choose **Monitor audio** to check playback without
+sending any keys, or **Start** to fish. Press **Stop** to leave either mode.
 Virtual key presses go to the focused window. Keep the game focused while
 fishing and stop the bot before switching to a different application.
+
+### Dashboard
+
+- **Game audio** shows whether fisherwatch is searching for playback, receiving
+  audio or has encountered an error. **Keyboard** checks access to `/dev/uinput`.
+  **Ready** means the device can be opened; **Active** means the virtual keyboard
+  was created for fishing. Monitoring does not require keyboard access.
+- **Casts**, **Splashes** and **Timeouts** count successful casts, detected
+  splashes and missed casts. They reset on **Start**, not when you stop or
+  monitor audio. A detected splash does not confirm that the game awarded loot.
+- **Lure refresh** shows when the next application is due. The countdown
+  continues while stopped. Closing fisherwatch resets the timer and counters.
+- **Activity** shows fishing stages, detections, warnings and errors in different
+  colors. **Clear** removes log entries without resetting the session counts.
+- Use the four-corner button to switch between the dashboard and compact mode.
+  The pin requests **Always on top** in either view. Some Wayland compositors
+  ignore this request.
 
 ---
 
 ## Configuration
 
-Settings are locked during a session. **Start** is disabled if **App name
-match** is blank or a delay minimum exceeds its maximum. Set both ends of a
-range to the same value for a fixed delay.
+Select **Keybinds**, **Audio**, **Timing** or **Lure** to edit a group of
+settings. Click a key and press a letter, digit, function key (F1–F12) or
+supported punctuation key without modifiers. Bindings use physical key
+positions; numpad digits map to the number row. Press **Esc** to cancel.
+
+Stop fishing before editing settings. While monitoring, you can adjust the
+threshold but must stop before changing **App name match**. A blank name or
+reversed delay range prevents starting and saving. Set both ends of a range
+to the same value for a fixed delay.
+
+Valid edits, compact mode, the pin and auto-scroll are saved automatically to
+`$XDG_CONFIG_HOME/fisherwatch/settings.toml` (normally
+`~/.config/fisherwatch/settings.toml`). A failed save is reported in
+**Activity**. If a settings file is invalid, fisherwatch reports the path at
+startup and leaves it untouched. Correct the file or move it aside to start
+with defaults.
 
 | Setting | Default | Description |
 |---|---|---|
@@ -145,11 +176,14 @@ threshold against the logged dBFS values as usual.
 
 1. Keep **Sound Effects** on and turn down music and ambience so the splash
    is louder than the background.
-2. Compare the logged splash levels and the peak on missed casts. For example,
-   a `-27 dBFS` splash will not trigger a `-24 dBFS` threshold. Try `-28 dBFS`
-   if the background is quieter than that.
-3. Raise the threshold if background sounds cause false catches. If no audio
-   frames arrive, check the playback stream rather than lowering the threshold.
+2. Choose **Monitor audio**. Watch the meter as you fish manually. Click
+   **Peak** to reset the highest reading between measurements.
+3. Click or drag the threshold marker on the meter, or edit **Threshold** under
+   **Audio**. A `-27 dBFS` splash will not trigger a `-24 dBFS` threshold.
+   Try `-28 dBFS` if the background is quieter than that.
+4. Press **Stop**, then **Start** to fish with the new threshold. Raise it if
+   background sounds cause false catches. If no audio frames arrive, check the
+   playback stream rather than lowering the threshold.
 
 ### WoW setup
 
@@ -190,8 +224,9 @@ so `"wow"` will match `"wow-64.exe"`.
 ## Architecture
 
 - `src/main.rs` starts the GUI and manages the process-wide PipeWire lifetime.
-- `src/gui.rs` and `src/config_editor.rs` edit one `Config` and display the
-  bounded log from `src/logger.rs`.
+- `src/gui.rs` and `src/gui/` display the dashboard, edit the configuration
+  and show the bounded activity log from `src/logger.rs`.
+- `src/settings.rs` loads, validates and saves settings.
 - `src/bot.rs` owns one worker per session. `src/bot/fishing.rs` controls
   fishing and lure timing. `src/virtual_keyboard.rs` emits the key presses.
 - `src/audio_listener.rs` dispatches PipeWire events on that worker during
@@ -212,6 +247,7 @@ so `"wow"` will match `"wow-64.exe"`.
 | `log` | Logging facade |
 | `chrono` | Timestamp formatting in the log viewer |
 | `rand` | Randomised timing delays |
+| `serde` / `toml` | Configuration file format |
 
 ---
 
