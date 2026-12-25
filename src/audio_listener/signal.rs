@@ -6,6 +6,7 @@ pub(super) enum Window {
     #[default]
     Idle,
     Listening {
+        deadline: Instant,
         peak: Option<f32>,
     },
     Splash(f32),
@@ -28,8 +29,11 @@ impl Detector {
         }
     }
 
-    pub(super) fn start(&mut self) {
-        self.window = Window::Listening { peak: None };
+    pub(super) fn start(&mut self, deadline: Instant) {
+        self.window = Window::Listening {
+            deadline,
+            peak: None,
+        };
     }
 
     pub(super) fn listening(&self) -> bool {
@@ -37,9 +41,12 @@ impl Detector {
     }
 
     pub(super) fn observe(&mut self, db: f32, now: Instant) {
-        let Window::Listening { peak } = &mut self.window else {
+        let Window::Listening { deadline, peak } = &mut self.window else {
             return;
         };
+        if now >= *deadline {
+            return;
+        }
         *peak = Some(peak.map_or(db, |previous| previous.max(db)));
         if db >= self.threshold
             && self
@@ -114,12 +121,12 @@ mod tests {
         let cooldown = Duration::from_millis(500);
         let mut detector = Detector::new(-24.0, cooldown);
         detector.observe(0.0, now);
-        detector.start();
+        detector.start(now + Duration::from_secs(1));
         detector.observe(-24.0, now);
         detector.observe(-10.0, now);
         assert_eq!(detector.finish(), Window::Splash(-24.0));
 
-        detector.start();
+        detector.start(now + Duration::from_secs(1));
         detector.observe(-8.0, now + cooldown - Duration::from_nanos(1));
         assert!(detector.listening());
         detector.observe(-23.0, now + cooldown);
@@ -127,18 +134,41 @@ mod tests {
     }
 
     #[test]
+    fn late_buffers_cannot_change_the_peak_or_mask_the_next_splash() {
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let mut detector = Detector::new(-24.0, Duration::from_secs(1));
+        detector.start(deadline);
+        detector.observe(-30.0, deadline - Duration::from_nanos(1));
+        detector.observe(-5.0, deadline);
+        detector.observe(-1.0, deadline + Duration::from_millis(1));
+        assert_eq!(
+            detector.finish(),
+            Window::Listening {
+                deadline,
+                peak: Some(-30.0)
+            }
+        );
+        detector.start(deadline + Duration::from_secs(1));
+        detector.observe(-20.0, deadline + Duration::from_millis(2));
+        assert_eq!(detector.finish(), Window::Splash(-20.0));
+    }
+
+    #[test]
     fn quiet_windows_report_their_own_peak_not_the_previous_cast() {
         let mut detector = Detector::new(-24.0, Duration::ZERO);
         let now = Instant::now();
-        detector.start();
+        detector.start(now + Duration::from_secs(1));
         for amplitude in [0.01, 0.05, 0.02] {
             detector.observe(level(&[amplitude], 1).unwrap(), now);
         }
-        let Window::Listening { peak: Some(peak) } = detector.finish() else {
+        let Window::Listening {
+            peak: Some(peak), ..
+        } = detector.finish()
+        else {
             panic!("quiet samples must not trigger");
         };
         assert!((peak + 26.0206).abs() < 0.001);
-        detector.start();
+        detector.start(now + Duration::from_secs(1));
         detector.observe(level(&[0.1], 1).unwrap(), now);
         assert_eq!(detector.finish(), Window::Splash(-20.0));
     }

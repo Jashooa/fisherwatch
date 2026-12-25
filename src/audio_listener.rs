@@ -1,10 +1,10 @@
 mod capture;
+mod dispatch;
 mod signal;
 
 use std::cell::{Cell, OnceCell, RefCell};
-use std::io;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -13,9 +13,9 @@ use pw::loop_::LoopRc;
 use pw::types::ObjectType;
 
 use crate::config::Config;
+use dispatch::{Dispatch, Wake};
 use signal::{Detector, Window};
 
-const STOP_INTERVAL: Duration = Duration::from_millis(100);
 const STREAM_START_TIMEOUT: Duration = Duration::from_secs(10);
 
 struct Target {
@@ -37,16 +37,18 @@ impl Events {
 }
 
 pub(crate) struct AudioListener<'a> {
-    event_loop: LoopRc,
-    events: Rc<Events>,
-    stop: &'a AtomicBool,
+    dispatch: Dispatch<'a>,
+    stream: &'a pw::stream::Stream,
 }
 
-#[derive(PartialEq)]
-enum Wake {
-    Ready,
-    Timeout,
-    Stopped,
+impl Drop for AudioListener<'_> {
+    fn drop(&mut self) {
+        // Stop the producer before Dispatch releases loop ownership. On older
+        // versions leave() can flush pending invokes, so keep the stream alive.
+        if let Err(error) = self.stream.disconnect() {
+            log::error!("Cannot disconnect capture: {error}");
+        }
+    }
 }
 
 pub(crate) enum ListenResult {
@@ -63,10 +65,6 @@ pub(crate) fn with_capture(
     fish: impl FnOnce(&AudioListener<'_>) -> Result<()>,
 ) -> Result<()> {
     let event_loop = LoopRc::new(None).context("Cannot create PipeWire loop")?;
-    let context = pw::context::ContextRc::new(&event_loop, None)?;
-    let core = context
-        .connect_rc(None)
-        .context("Cannot connect to PipeWire")?;
     let events = Rc::new(Events {
         target: OnceCell::new(),
         ready: Cell::new(false),
@@ -76,11 +74,11 @@ pub(crate) fn with_capture(
             config.detection_cooldown,
         )),
     });
-    let audio = AudioListener {
-        event_loop,
-        events: Rc::clone(&events),
-        stop,
-    };
+    let dispatch = Dispatch::new(event_loop.clone(), Rc::clone(&events), stop);
+    let context = pw::context::ContextRc::new(&event_loop, None)?;
+    let core = context
+        .connect_rc(None)
+        .context("Cannot connect to PipeWire")?;
     let _errors = core
         .add_listener_local()
         .error({
@@ -90,7 +88,7 @@ pub(crate) fn with_capture(
         .register();
     let registry = core.get_registry_rc()?;
     let _nodes = watch_playback(&registry, &events, config.app_name_match.trim());
-    if audio.wait_until(None, || events.target.get().is_some())? == Wake::Stopped {
+    if dispatch.wait_until(None, || events.target.get().is_some())? == Wake::Stopped {
         return Ok(());
     }
     let target = events
@@ -99,8 +97,16 @@ pub(crate) fn with_capture(
         .context("Missing PipeWire playback node")?;
     let stream = capture::create_stream(&core, target.serial)?;
     let _callbacks = capture::subscribe(&stream, Rc::clone(&events))?;
+    let audio = AudioListener {
+        dispatch,
+        stream: &stream,
+    };
     capture::connect(&stream)?;
-    match audio.wait_until(Some(STREAM_START_TIMEOUT), || events.ready.get())? {
+    let deadline = Instant::now() + STREAM_START_TIMEOUT;
+    match audio
+        .dispatch
+        .wait_until(Some(deadline), || events.ready.get())?
+    {
         Wake::Ready => fish(&audio),
         Wake::Stopped => Ok(()),
         Wake::Timeout => bail!(
@@ -162,64 +168,40 @@ impl AudioListener<'_> {
     /// Dispatch pending node removals before emitting input, including between
     /// the lure and rod taps, which have no intervening wait.
     pub(crate) fn active(&self) -> Result<bool> {
-        self.dispatch(Duration::ZERO)?;
-        Ok(!self.stop.load(Ordering::Relaxed))
+        self.dispatch.active()
     }
 
     pub(crate) fn wait(&self, duration: Duration) -> Result<bool> {
-        Ok(self.wait_until(Some(duration), || false)? == Wake::Timeout)
+        Ok(self
+            .dispatch
+            .wait_until(Some(Instant::now() + duration), || false)?
+            == Wake::Timeout)
     }
 
     pub(crate) fn listen(&self, duration: Duration) -> Result<ListenResult> {
-        let detector = &self.events.detector;
-        detector.borrow_mut().start();
-        let wake = self.wait_until(Some(duration), || !detector.borrow().listening())?;
+        // Even at zero cast delay, process any pending capture wakeup and
+        // return buffers queued during the key hold before arming detection.
+        if !self.active()? {
+            return Ok(ListenResult::Stopped);
+        }
+        while self.stream.dequeue_buffer().is_some() {}
+        let deadline = Instant::now() + duration;
+        let detector = &self.dispatch.events.detector;
+        detector.borrow_mut().start(deadline);
+        let wake = self
+            .dispatch
+            .wait_until(Some(deadline), || !detector.borrow().listening())?;
         let window = detector.borrow_mut().finish();
         if wake == Wake::Stopped {
             return Ok(ListenResult::Stopped);
         }
         match window {
             Window::Splash(db) => Ok(ListenResult::Splash(db)),
-            Window::Listening { peak: Some(peak) } => Ok(ListenResult::Timeout { peak }),
+            Window::Listening {
+                peak: Some(peak), ..
+            } => Ok(ListenResult::Timeout { peak }),
             _ => bail!("No valid audio frames received while listening; check the playback stream"),
         }
-    }
-
-    fn wait_until(&self, timeout: Option<Duration>, ready: impl Fn() -> bool) -> Result<Wake> {
-        let deadline = timeout.map(|duration| Instant::now() + duration);
-        loop {
-            if self.stop.load(Ordering::Relaxed) {
-                return Ok(Wake::Stopped);
-            }
-            if ready() {
-                return Ok(Wake::Ready);
-            }
-            let mut interval = STOP_INTERVAL;
-            if let Some(deadline) = deadline {
-                let remaining = deadline.saturating_duration_since(Instant::now());
-                if remaining.is_zero() {
-                    return Ok(Wake::Timeout);
-                }
-                // PipeWire rounds down to whole milliseconds. Avoid busy polling
-                // for the final fraction of a millisecond.
-                interval = remaining.clamp(Duration::from_millis(1), STOP_INTERVAL);
-            }
-            self.dispatch(interval)?;
-        }
-    }
-
-    fn dispatch(&self, interval: Duration) -> Result<()> {
-        let status = self.event_loop.iterate(interval);
-        if let Some(error) = self.events.failure.take() {
-            return Err(error);
-        }
-        if status < 0 {
-            let error = io::Error::from_raw_os_error(-status);
-            if error.kind() != io::ErrorKind::Interrupted {
-                return Err(error).context("PipeWire event loop failed");
-            }
-        }
-        Ok(())
     }
 }
 
