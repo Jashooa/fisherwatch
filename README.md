@@ -9,61 +9,23 @@ uinput virtual keyboard — no screen capture or pixel scanning required.
 
 ## How it works
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│  PipeWire graph                                                 │
-│  ┌──────────────┐   audio samples   ┌──────────────────────┐   │
-│  │ World of     │ ─────────────────▶│ fisherwatch capture  │   │
-│  │ Warcraft     │  (tapped, WoW     │ stream (Phase 2)     │   │
-│  │ output node  │   still plays)    └──────────┬───────────┘   │
-│  └──────────────┘                              │ AudioEvent     │
-└───────────────────────────────────────────────-│───────────────┘
-                                                 ▼
-                              ┌──────────────────────────────┐
-                              │  Bot thread                  │
-                              │  RMS dB > threshold?         │
-                              │  → tap interact key via      │
-                              │    uinput virtual keyboard   │
-                              └──────────────────────────────┘
-```
+1. **Wait for playback.** fisherwatch looks for an audio playback stream whose
+   PipeWire `application.name` contains **App name match**. It ignores recording
+   and video streams. You can start it before launching the game.
+2. **Check capture.** Once it finds a match, fisherwatch waits for usable audio
+   from that stream. The game still plays through your usual speakers or headset.
+   Focus the game during the five-second countdown before fishing starts.
+3. **Fish.** When enabled and due, the lure is applied before casting. After
+   each cast, fisherwatch ignores the cast sound for **Cast delay**, then listens
+   for a splash. Only audio received while listening can trigger a catch.
+4. **Catch or recast.** If the RMS level reaches the threshold, fisherwatch
+   waits a random **React delay** and taps **Interact key**. On timeout it logs
+   the peak level instead. In either case it waits **Recast delay** before the
+   next cast.
 
-1. **Node discovery (Phase 1)** — fisherwatch connects to the PipeWire daemon
-   and watches the graph registry for a node whose `application.name` property
-   contains the configured match string (default: `"World of Warcraft"`). It
-   waits indefinitely for the node to appear, so you can start fisherwatch
-   before launching the game.
-
-2. **Audio capture (Phase 2)** — once the node is found, a PipeWire capture
-   stream is created with `TARGET_OBJECT` pointing at WoW's output node. The
-   audio is *tapped*: WoW continues playing through your speakers/headset
-   normally while fisherwatch receives a copy of the raw F32LE samples.
-
-3. **Splash detection** — the process callback runs on PipeWire's real-time
-   thread. It computes RMS from the average per-channel signal power and reports
-   the level in dBFS, avoiding phase cancellation between stereo channels. A
-   `SplashDetected` event is sent over a lock-free crossbeam channel when the
-   level exceeds the threshold; a cooldown prevents double-triggers.
-
-4. **Key press** — the bot thread receives the event, waits a randomised
-   human-like reaction delay, then taps the configured interact key via a
-   `uinput` virtual keyboard device.
-
----
-
-## Features
-
-- **Zero manual audio routing** — no `pw-loopback`, virtual sinks, or ALSA
-  config needed. fisherwatch finds WoW's PipeWire node automatically.
-- **Isolated detection** — only WoW's audio is analysed, so Discord, music, or
-  system sounds cannot trigger false positives.
-- **Human-like timing** — key presses use a randomised hold duration and a
-  configurable randomised reaction delay range.
-- **Lure refresh** — applies the lure at startup and refreshes it after the
-  configured duration without interrupting fishing.
-- **Interruptible** — Stop responds within ~500 ms even during a 25-second
-  listen window.
-- **egui GUI** — live timestamped log viewer, collapsible settings panel,
-  Start/Stop button. All settings are locked while the bot is running.
+**Stop** works while waiting for the game, during delays, and while listening.
+If the selected stream disappears or capture fails, the session stops rather
+than continuing to send keys. Check the log, restore playback and press **Start**.
 
 ---
 
@@ -76,7 +38,7 @@ uinput virtual keyboard — no screen capture or pixel scanning required.
 | Linux | Tested on Arch / Fedora / Ubuntu 22.04+ |
 | PipeWire ≥ 0.3.44 | Must be the active audio server (`pactl info \| grep PipeWire`) |
 | WirePlumber | The default PipeWire session manager on most distros |
-| Rust ≥ 1.80 | Earlier versions may work but are untested |
+| Rust ≥ 1.85 | Rust 2024 edition; use a current stable toolchain |
 | `libpipewire-0.3-dev` | Needed at **build** time only |
 
 Check your PipeWire version:
@@ -107,12 +69,9 @@ sudo apt install libpipewire-0.3-dev wireplumber
 
 ### Runtime permissions — uinput
 
-fisherwatch creates a `uinput` virtual keyboard device. On many systems
-access to uinput requires either root or membership of the `input` group.
-However, some systems grant access via ACLs (for example, seat/device ACLs
-managed by systemd-logind or the session manager), so you may already be able
-to use uinput without adding yourself to the group or using sudo — if
-fisherwatch runs for you without elevation, no further action is needed.
+Run fisherwatch as your desktop user so it can reach your PipeWire session.
+It needs access to `/dev/uinput` to create a virtual keyboard. Your desktop
+session may already grant access through an ACL.
 
 You can check the device node and its permissions with:
 
@@ -121,22 +80,9 @@ ls -l /dev/uinput
 getfacl /dev/uinput  # optional, shows ACLs if present
 ```
 
-If you do need to grant access, one common approach is to add your user to the
-`input` group:
-
-```bash
-# Add yourself to the input group (log out and back in afterwards)
-sudo usermod -aG input "$USER"
-```
-
-Alternatively, create a udev rule so the device node is writable by the
-`input` group without any session restart:
-
-```bash
-echo 'KERNEL=="uinput", GROUP="input", MODE="0660"' \
-  | sudo tee /etc/udev/rules.d/99-uinput.rules
-sudo udevadm control --reload && sudo udevadm trigger
-```
+If access is denied, ask your administrator for a rule limited to `uinput`.
+Membership in the `input` group can also grant access to other devices,
+including the physical keyboard. Do not run the GUI as root.
 
 ---
 
@@ -156,20 +102,19 @@ The compiled binary is at `target/release/fisherwatch`.
 
 ```bash
 ./target/release/fisherwatch
-# or, if you haven't added yourself to the input group yet:
-sudo ./target/release/fisherwatch
 ```
 
-The GUI window opens immediately. The bot does **not** start automatically —
-press **▶ Start** when you're ready.
+The bot does **not** start automatically. Check Settings, then press **Start**.
+Virtual key presses go to the focused window. Keep the game focused while
+fishing and stop the bot before switching to a different application.
 
 ---
 
 ## Configuration
 
-All settings are exposed in the **⚙ Settings** collapsible panel in the GUI.
-They are locked (greyed out) while the bot is running and take effect the
-next time you press Start.
+Settings are locked during a session. **Start** is disabled if **App name
+match** is blank or a delay minimum exceeds its maximum. Set both ends of a
+range to the same value for a fixed delay.
 
 | Setting | Default | Description |
 |---|---|---|
@@ -180,7 +125,7 @@ next time you press Start.
 | **Fishing rod key** | `3` | Key used after the lure key to apply the lure |
 | **Lure duration** | `600 s` | Time between lure applications (10 minutes) |
 | **Post-lure delay** | `1 s` | Additional wait after the lure cast finishes and before normal fishing resumes |
-| **dB threshold** | `-24 dB` | RMS level in dBFS above which a splash is detected. Lower = more sensitive |
+| **dB threshold** | `-24 dBFS` | Minimum RMS level for a splash. Lower = more sensitive |
 | **Cast delay** | `2000 ms` | Time to wait after casting before listening starts (lets the cast sound fade) |
 | **Listen timeout** | `25 000 ms` | How long to wait for a splash before recasting |
 | **React delay** | `250 – 850 ms` | Random delay between detecting the splash and pressing the interact key |
@@ -197,18 +142,13 @@ fisherwatch calculates RMS from per-channel power, so out-of-phase stereo
 channels do not cancel each other as they could in a mono mix. Tune the
 threshold against the logged dBFS values as usual.
 
-1. Set **all other in-game sounds to 0** (Music, Ambience, Sound Effects)
-   except **Sound Effects** — or at minimum make sure the splash is the
-   loudest sound that occurs at the bobber.
-2. Start the bot and watch the log. Look for lines like:
-   ```
-   [12:34:07] Splash detected! (-14.3 dB after 8.2s)
-   ```
-3. Lower the threshold if the bot misses splashes; raise it if ambient sounds
-   trigger false positives.
-
-A good starting point is `-24 dB`. The threshold should sit comfortably
-*between* your loudest ambient noise level and the quietest splash you hear.
+1. Keep **Sound Effects** on and turn down music and ambience so the splash
+   is louder than the background.
+2. Compare the logged splash levels and the peak on missed casts. For example,
+   a `-27 dBFS` splash will not trigger a `-24 dBFS` threshold. Try `-28 dBFS`
+   if the background is quieter than that.
+3. Raise the threshold if background sounds cause false catches. If no audio
+   frames arrive, check the playback stream rather than lowering the threshold.
 
 ### WoW setup
 
@@ -248,40 +188,14 @@ so `"wow"` will match `"wow-64.exe"`.
 
 ## Architecture
 
-```
-src/
-├── main.rs             # Entry point: init PipeWire, logger, launch GUI
-├── gui.rs              # egui application (FisherWatchApp)
-├── config.rs           # Config struct with defaults
-├── config_editor.rs    # GUI-friendly mirror of Config (primitive types for widgets)
-├── keys.rs             # KeyCode list + label helpers for the key combo-boxes
-├── bot.rs              # BotHandle + fishing loop (cast → listen → catch)
-├── audio_listener.rs   # PipeWire node discovery + F32LE capture stream
-├── virtual_keyboard.rs # uinput virtual keyboard via evdev
-└── logger.rs           # log::Log impl that forwards to the GUI channel
-```
-
-### Thread model
-
-```
-Main thread         GUI event loop (eframe)
-                    drains log_rx every 100 ms
-                    Start → BotHandle::spawn()
-                    Stop  → BotHandle::stop() (sets AtomicBool)
-                    Close → Drop impl: stop() + join()
-
-Bot thread          cast → listen → catch loop
-                    interruptible sleeps (checks flag every 100 ms)
-                    interruptible listen (polls in 500 ms chunks)
-                    Checks the lure timer at the start of each fishing cycle
-                    App-owned lure timer survives bot stop/start
-                    drops AudioListener on exit
-
-PipeWire thread     Phase 1: registry watch — finds WoW node
-                    Phase 2: capture stream — RT process callback
-                              → try_send on crossbeam channel
-                    Quits when AudioListener is dropped (via quit channel)
-```
+- `src/main.rs` starts the GUI and manages the process-wide PipeWire lifetime.
+- `src/gui.rs` and `src/config_editor.rs` edit one `Config` and display the
+  bounded log from `src/logger.rs`.
+- `src/bot.rs` owns one worker per session. `src/bot/fishing.rs` controls
+  fishing and lure timing. `src/virtual_keyboard.rs` emits the key presses.
+- `src/audio_listener.rs` dispatches PipeWire events on that worker during
+  discovery, delays and listening. `src/audio_listener/capture.rs` handles
+  stream callbacks and `src/audio_listener/signal.rs` measures audio levels.
 
 ---
 
@@ -292,7 +206,7 @@ PipeWire thread     Phase 1: registry watch — finds WoW node
 | `eframe` / `egui` | Immediate-mode GUI |
 | `pipewire` | PipeWire bindings (node discovery + audio capture) |
 | `evdev` | uinput virtual keyboard |
-| `crossbeam-channel` | Lock-free channels between threads |
+| `crossbeam-channel` | Bounded channel for log messages |
 | `anyhow` | Ergonomic error handling |
 | `log` | Logging facade |
 | `chrono` | Timestamp formatting in the log viewer |
